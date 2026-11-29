@@ -14,6 +14,7 @@ A brownfield reliability milestone for a working low-delay streamer. Phases are 
 ## Phase Details
 
 ### Phase 1: Test and CI foundations
+
 **Goal**: Every later fix can land with an automated test, and every push is checked by CI
 **Depends on**: Nothing (first phase)
 **Requirements**: TEST-01, TEST-03, TEST-04, TEST-05
@@ -22,9 +23,14 @@ A brownfield reliability milestone for a working low-delay streamer. Phases are 
   2. Running `swift test` in `client/` passes locally and covers packet parsing, frame reassembly, stats arithmetic and host/port parsing
   3. Changing a field offset in the server's packet header, or in the client's parser, makes a test fail (golden header bytes shared by both sides)
   4. A push or pull request on GitHub runs the Python tests, a `--demo` streaming smoke test and the Swift build and tests, and shows a green result
+
 **Plans**: TBD
+- [x] 01-01-PLAN.md
+- [x] 01-02-PLAN.md
+- [x] 01-03-PLAN.md
 
 ### Phase 2: Server reliability
+
 **Goal**: The server survives bad input, races and ffmpeg failures without leaking processes, descriptors or sockets, and tells the client why
 **Depends on**: Phase 1
 **Requirements**: SRV-01, SRV-02, SRV-03, SRV-04, SRV-05, SRV-06, SRV-07, SRV-08, TEST-02
@@ -35,9 +41,11 @@ A brownfield reliability milestone for a working low-delay streamer. Phases are 
   4. A stream with no JPEG boundary stays under 16 MB of splitter buffer, and a timed-out hook is killed with its children and reaped
   5. A config with extra modes keeps the built-ins, and an undefined `default_mode` stops the server at startup with a clear message
   6. The loopback control-protocol tests (unknown mode, bad input, ping timeout, takeover, simultaneous `hello`, failed start) pass under `-X dev -W error`, and the port-validation and config tests from Phase 1 include the new cases
+
 **Plans**: TBD
 
 ### Phase 3: Client reliability
+
 **Goal**: The client video pipeline is race-free and bounded, notices a silent server, and recovers on its own without fighting a takeover
 **Depends on**: Phase 1 (independent of Phase 2; can run in parallel with it, since it touches only `client/`)
 **Requirements**: CLI-01, CLI-02, CLI-03, CLI-04, CLI-05, CLI-06, CLI-07, CLI-08, CLI-09
@@ -48,9 +56,11 @@ A brownfield reliability milestone for a working low-delay streamer. Phases are 
   4. When the server returns within 30 seconds the stream resumes on its own, with the last frame and a "Reconnecting..." banner shown meanwhile; a slow `pre_start` hook (up to 15 s) does not make the client give up
   5. After the user disconnects, or another client takes over, the app does not reconnect, and a late callback from an old connection cannot end a newer session
   6. When the GPU falls behind, a frame is shown without upscaling instead of being queued
+
 **Plans**: TBD
 
 ### Phase 4: Wi-Fi stream quality
+
 **Goal**: A 1080p frame survives a Wi-Fi link, with fewer per-frame copies and visible loss reporting
 **Depends on**: Phase 2 and Phase 3 (needs the server thread structure and the client frame assembler)
 **Requirements**: WIFI-01, WIFI-02, WIFI-03, WIFI-04, WIFI-05
@@ -59,6 +69,7 @@ A brownfield reliability milestone for a working low-delay streamer. Phases are 
   2. Setting `pace` in the server config turns pacing off, and the stream behaves as before
   3. The stats overlay and `--log-stats` show the count of frames lost to missing packets, separate from local drops
   4. Packets are sent without first copying header and payload into a new buffer, and the client assembles each frame into one buffer; the Phase 1 golden header and reassembly tests still pass
+
 **Plans**: TBD
 
 ## Parallelisation
@@ -69,7 +80,7 @@ Phases 2 and 3 touch different languages and files (`server/` vs `client/`) and 
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Test and CI foundations | 0/0 | Not started | - |
+| 1. Test and CI foundations | 3/3 | In Progress | - |
 | 2. Server reliability | 0/0 | Not started | - |
 | 3. Client reliability | 0/0 | Not started | - |
 | 4. Wi-Fi stream quality | 0/0 | Not started | - |

@@ -145,7 +145,7 @@ class LifetimeTest(ControlTest):
         with mock.patch.object(srv, "PING_TIMEOUT", 0.1):
             c2 = await self.connect()
             self.assertEqual((await self.hello(c2))["type"], "ok")
-            await self.eventually(lambda: self.server.session is None, "silent client dropped")
+            await self.session_stopped("silent client dropped")
         self.assertEqual(self.hooks, ["pre_start", "post_stop"])
         self.assertEqual(len(self.factory.live()), 0)
         await c.send({"type": "ping"})
@@ -163,7 +163,7 @@ class LifetimeTest(ControlTest):
         c = await self.connect()
         self.assertEqual((await self.hello(c))["type"], "ok")
         await c.send({"type": "bye"})
-        await self.eventually(lambda: self.server.session is None, "session stopped")
+        await self.session_stopped("session stopped")
         self.assertEqual(self.hooks, ["pre_start", "post_stop"])
         self.assertEqual(len(self.factory.live()), 0)
 

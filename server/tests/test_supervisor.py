@@ -43,7 +43,7 @@ class SupervisorTest(ControlTest):
         self.assertEqual((await c.recv())["message"], f"capture restarted: {STDERR}")
         reply = await c.recv()
         self.assertEqual(reply, {"type": "error", "message": f"ffmpeg exited: {STDERR}", "fatal": True})
-        await self.eventually(lambda: self.server.session is None, "session cleared")
+        await self.session_stopped("session cleared")
         self.assertEqual(self.hooks, ["pre_start", "post_stop"])
         self.assertEqual(len(self.factory.live()), 0)
 
@@ -102,7 +102,7 @@ class SupervisorFailureTest(ControlTest):
     async def assert_gave_up(self, c, message):
         self.assertEqual((await c.recv())["message"], f"capture restarted: {STDERR}")
         self.assertEqual(await c.recv(), {"type": "error", "message": message, "fatal": True})
-        await self.eventually(lambda: self.server.session is None, "session cleared")
+        await self.session_stopped("session cleared")
         self.assertEqual(self.hooks, ["pre_start", "post_stop"])
         self.assertEqual(len(self.factory.live()), 0)
         await c.send({"type": "ping"})
@@ -163,7 +163,7 @@ class SupervisorFailureTest(ControlTest):
                                   self.factory.made[-1].alive(), "restart")
         self.factory.made[-1].crash()
         self.assertTrue((await c.recv())["fatal"])
-        await self.eventually(lambda: self.server.session is None, "give up")
+        await self.session_stopped("give up")
         self.assertEqual([s.stop_calls for s in self.factory.made], [1, 1, 1, 1])
 
     async def test_restart_history_keeps_only_the_window(self):

@@ -187,6 +187,11 @@ class ControlTest(AsyncStrictTestCase):
         await client.send({"type": "hello", **fields})
         return await client.recv()
 
+    async def session_stopped(self, what="the session to stop"):
+        """Wait until the session is gone and its stop has finished. The session is cleared at the
+        start of a stop; the streamer stop and post_stop follow while the lock is still held."""
+        await self.eventually(lambda: self.server.session is None and not self.server.lock.locked(), what)
+
     async def eventually(self, cond, what="condition"):
         for _ in range(400):
             if cond():

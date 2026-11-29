@@ -42,7 +42,7 @@ final class StreamClient: ObservableObject {
 
         do {
             let video = self.video, audio = self.audio
-            videoReceiver = try UDPReceiver(port: Wire.videoPort, receiveBufferBytes: 1 << 20, label: "video") {
+            videoReceiver = try UDPReceiver(port: Wire.videoPort, receiveBufferBytes: 1 << 20, label: "video", queue: video.queue) {
                 if let p = Wire.parseVideo($0) { video.handle(p) }
             }
             audioReceiver = try UDPReceiver(port: Wire.audioPort, receiveBufferBytes: 1 << 16, label: "audio") {

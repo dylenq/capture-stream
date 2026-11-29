@@ -3,6 +3,8 @@
 The fixtures are read, never regenerated; see client/Tests/CaptureStreamTests/Fixtures/README.md
 for the field table. The Swift WireTests check the client parser against the same files.
 """
+import re
+
 from loader import ROOT, StrictTestCase, load_module
 
 srv = load_module("capture_streamd", "server/capture-streamd.py")
@@ -79,3 +81,25 @@ class SendFrameCallSiteTest(StrictTestCase):
         self.assertEqual((index, count), (0, 1))
         self.assertEqual(captured, 0x1112131415161718)
         self.assertEqual(data[srv.VIDEO_HEADER.size:], VIDEO_PAYLOAD)
+
+
+PAYLOAD_SIZE_PATTERN = re.compile(r"static let videoPayloadSize = (\d+)")
+
+
+class CrossLanguagePayloadSizeTest(StrictTestCase):
+    """The server's slice size and the client's Wire.videoPayloadSize must be the same number."""
+
+    def test_pattern_reads_a_number_and_rejects_other_text(self):
+        self.assertEqual(PAYLOAD_SIZE_PATTERN.search("    static let videoPayloadSize = 1380").group(1), "1380")
+        self.assertEqual(PAYLOAD_SIZE_PATTERN.search("static let videoPayloadSize = 1000").group(1), "1000")
+        self.assertIsNone(PAYLOAD_SIZE_PATTERN.search("static let videoPayloadSize = abc"))
+        self.assertIsNone(PAYLOAD_SIZE_PATTERN.search("static let audioPayloadSize = 1380"))
+
+    def test_client_and_server_slice_sizes_are_1380(self):
+        text = (ROOT / "client/Sources/CaptureStream/Protocol.swift").read_text()
+        match = PAYLOAD_SIZE_PATTERN.search(text)
+        self.assertIsNotNone(match, "Protocol.swift no longer declares static let videoPayloadSize")
+        size = int(match.group(1))
+        self.assertEqual(size, srv.VIDEO_PAYLOAD)
+        self.assertEqual(size, srv.MAX_DATAGRAM - srv.VIDEO_HEADER.size)
+        self.assertEqual(size, 1380)

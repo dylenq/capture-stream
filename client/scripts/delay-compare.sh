@@ -4,6 +4,23 @@
 #   bash client/scripts/delay-compare.sh <baseline-binary> <new-binary>
 #   ROUNDS=3 RUN_SECONDS=20 DISCARD_SECONDS=5 (environment overrides)
 #
+# Optional environment variables (with none of them set the script behaves as it always did):
+#   BASE_TOML_EXTRA, NEW_TOML_EXTRA  one line appended to the demo server's config for the baseline runs and
+#                                    for the new runs, so one binary can be compared against itself with a
+#                                    different server setting on each side.
+#   REPORT_ONLY                      any non-empty value: a difference above the margin is reported in the row
+#                                    but does not set exit status 1 (the added delay is recorded, not gated).
+#   SETTINGS                         space-separated list drawn from "off" and "on" (default "off on"): which
+#                                    upscaling rows run. Any other word exits 2.
+#
+# Pacing on versus off (the same binary twice; the paced side should read higher):
+#   REPORT_ONLY=1 SETTINGS=off BASE_TOML_EXTRA='pace = false' NEW_TOML_EXTRA='pace = true' \
+#       bash client/scripts/delay-compare.sh client/.build/release/CaptureStream client/.build/release/CaptureStream
+# Pacing spreads the last packet of a frame over up to a quarter of a frame interval and the capture time is
+# stamped when the frame is read, so the paced run is expected to read about 3 to 4 ms higher at 720p60 on
+# loopback (planned spread 4.17 ms minus what an unpaced send already spends). The script's own 3 ms margin
+# may therefore print "slower"; that is the pacing cost, not a failure.
+#
 # For each upscaling setting (off, on) the builds run interleaved B, N, B, N, B, N, one at a time (the app
 # binds fixed UDP ports 47101/47102, so runs cannot overlap). Each run collects the "video NNms" values from
 # the --log-stats lines for RUN_SECONDS, drops the first DISCARD_SECONDS, and keeps the median. A build's
@@ -31,6 +48,10 @@ set -u
 
 base_bin=${1:-}
 new_bin=${2:-}
+settings=${SETTINGS:-off on}
+base_extra=${BASE_TOML_EXTRA:-}
+new_extra=${NEW_TOML_EXTRA:-}
+report_only=${REPORT_ONLY:-}
 rounds=${ROUNDS:-3}
 run_seconds=${RUN_SECONDS:-20}
 discard=${DISCARD_SECONDS:-5}
@@ -41,6 +62,13 @@ root=$(cd "$here/../.." && pwd)
 skip() { echo "SKIP: $*"; exit 77; }
 
 [ -n "$base_bin" ] && [ -n "$new_bin" ] || { echo "usage: $0 <baseline-binary> <new-binary>" >&2; exit 2; }
+for word in $settings; do
+    case "$word" in
+        off|on) ;;
+        *) echo "usage: SETTINGS must be words from: off on (got '$word')" >&2; exit 2 ;;
+    esac
+done
+[ -n "$settings" ] || { echo "usage: SETTINGS must name at least one of: off on" >&2; exit 2; }
 command -v ffmpeg >/dev/null 2>&1 || skip "ffmpeg not found on PATH"
 [ -x "$base_bin" ] || skip "baseline binary not executable: $base_bin"
 [ -x "$new_bin" ] || skip "new binary not executable: $new_bin"
@@ -110,9 +138,9 @@ median() {  # numbers on stdin, one per line; prints the median or "-" if none
     sort -n | awk '{a[NR] = $1} END {if (NR == 0) {print "-"} else if (NR % 2) {print a[(NR + 1) / 2]} else {print (a[NR / 2] + a[NR / 2 + 1]) / 2}}'
 }
 
-# run_one BINARY SETTING(off|on): sets RUN_MEDIAN and RUN_METAL (1 if a MetalFX upscale line was seen).
+# run_one BINARY SETTING(off|on) [TOML_LINE]: TOML_LINE, when not empty, is appended to the server config. Sets RUN_MEDIAN and RUN_METAL (1 if a MetalFX upscale line was seen).
 run_one() {
-    local bin=$1 setting=$2 port i=0 log="$tmp/app.log" slog="$tmp/server.log" mark
+    local bin=$1 setting=$2 extra=${3:-} port i=0 log="$tmp/app.log" slog="$tmp/server.log" mark
     local -a upargs
     if [ "$setting" = on ]; then upargs=(-upscale YES -upscaleTarget 2x); else upargs=(-upscale NO); fi
     port=$("$py" -c '
@@ -121,6 +149,7 @@ s = socket.socket()
 s.bind(("127.0.0.1", 0))
 print(s.getsockname()[1])')
     printf 'listen = "127.0.0.1"\ncontrol_port = %s\n' "$port" >"$tmp/server.toml"
+    [ -n "$extra" ] && printf '%s\n' "$extra" >>"$tmp/server.toml"
     "$py" "$root/server/capture-streamd.py" --demo --config "$tmp/server.toml" >"$slog" 2>&1 &
     server_pid=$!
     disown "$server_pid" 2>/dev/null
@@ -157,11 +186,11 @@ measure() {  # SETTING PASS
     : >"$tmp/B_${setting}_$pass"
     : >"$tmp/N_${setting}_$pass"
     for r in $(seq 1 "$rounds"); do
-        run_one "$base_bin" "$setting" || exit 1
+        run_one "$base_bin" "$setting" "$base_extra" || exit 1
         echo "$RUN_MEDIAN" >>"$tmp/B_${setting}_$pass"
         [ "$RUN_METAL" = 1 ] && touch "$tmp/B_${setting}_metal"
         echo "  [$setting pass $pass round $r] baseline median ${RUN_MEDIAN} ms (metalfx upscale seen: $RUN_METAL)"
-        run_one "$new_bin" "$setting" || exit 1
+        run_one "$new_bin" "$setting" "$new_extra" || exit 1
         echo "$RUN_MEDIAN" >>"$tmp/N_${setting}_$pass"
         [ "$RUN_METAL" = 1 ] && touch "$tmp/N_${setting}_metal"
         echo "  [$setting pass $pass round $r] new      median ${RUN_MEDIAN} ms (metalfx upscale seen: $RUN_METAL)"
@@ -194,7 +223,7 @@ echo "rounds=$rounds run=${run_seconds}s discard=${discard}s"
 exit_code=0
 rows=""
 notes=""
-for setting in off on; do
+for setting in $settings; do
     measure "$setting" 1
     summarize "$setting" 1
     verdict="within margin"
@@ -213,8 +242,12 @@ upscaling on: not measured, the stats lines never showed a MetalFX upscale; the 
         summarize "$setting" 2
         pass_used=2
         if [ "$SUM_SLOW" = 1 ]; then
-            verdict="SLOWER in two full passes (first pass diff $first_diff ms)"
-            exit_code=1
+            if [ -n "$report_only" ]; then
+                verdict="SLOWER in two full passes (first pass diff $first_diff ms), report-only so exit status unchanged"
+            else
+                verdict="SLOWER in two full passes (first pass diff $first_diff ms)"
+                exit_code=1
+            fi
         else
             verdict="first pass slower (diff $first_diff ms), repeat within margin"
         fi

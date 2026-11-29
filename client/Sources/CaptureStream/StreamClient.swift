@@ -204,7 +204,7 @@ final class StreamClient: ObservableObject {
     }
 
     /// Accepts "host" or "host:port".
-    private static func split(_ host: String) -> (String, NWEndpoint.Port) {
+    static func split(_ host: String) -> (String, NWEndpoint.Port) {
         if let colon = host.lastIndex(of: ":"), let port = UInt16(host[host.index(after: colon)...]),
            !host.contains("]") || host.hasSuffix("]:\(port)") {
             return (String(host[..<colon]), NWEndpoint.Port(rawValue: port)!)

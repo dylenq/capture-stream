@@ -43,17 +43,16 @@ final class StreamStats {
         locked { audioDelays.append(delayMs(captureMicros)) }
     }
 
-    func reset() {
+    func reset(now: Date = Date()) {
         locked {
             videoBytes = 0; framesShown = 0; dropped = 0; droppedTotal = 0
             videoDelays.removeAll(); audioDelays.removeAll(); audioGaps = 0; audioSkips = 0
-            lastSnapshot = Date()
+            lastSnapshot = now
         }
     }
 
-    func snapshot() -> Snapshot {
+    func snapshot(now: Date = Date()) -> Snapshot {
         locked {
-            let now = Date()
             let seconds = max(now.timeIntervalSince(lastSnapshot), 0.001)
             let s = Snapshot(fps: Double(framesShown) / seconds,
                              mbps: Double(videoBytes) * 8 / seconds / 1_000_000,

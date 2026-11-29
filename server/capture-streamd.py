@@ -102,9 +102,17 @@ def validate_config(config):
 
 def load_config(path):
     config = dict(DEFAULT_CONFIG)
+    # dict() above is shallow; copy modes so a config load never mutates DEFAULT_CONFIG.
+    config["modes"] = dict(DEFAULT_CONFIG["modes"])
     if path and Path(path).exists():
         with open(path, "rb") as f:
-            config.update(tomllib.load(f))
+            loaded = tomllib.load(f)
+        modes = loaded.pop("modes", None)
+        config.update(loaded)
+        if type(modes) is dict:
+            config["modes"].update(modes)  # listed modes add to the built-ins; same name replaces
+        elif modes is not None:
+            config["modes"] = modes  # not a table: validate_config reports it
         log.info("loaded config %s", path)
     else:
         log.info("no config at %s, using defaults", path)

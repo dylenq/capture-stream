@@ -23,7 +23,9 @@ default_mode = "720p60"
 pre_start = ""
 post_stop = ""
 
-# Capture modes offered to the client. The card must support MJPEG at these sizes/rates
+# Capture modes offered to the client. Modes listed here are added to the built-in 720p60,
+# 1080p30 and 1080p60; a mode with the same name replaces that built-in.
+# The card must support MJPEG at these sizes/rates
 # (`v4l2-ctl -d /dev/video0 --list-formats-ext`).
 [modes.720p60]
 width = 1280

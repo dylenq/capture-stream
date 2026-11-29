@@ -20,24 +20,46 @@ class LoadConfigTest(StrictTestCase):
         config = srv.load_config(None)
         self.assertEqual(config, srv.DEFAULT_CONFIG)
         self.assertIsNot(config, srv.DEFAULT_CONFIG)
+        self.assertIsNot(config["modes"], srv.DEFAULT_CONFIG["modes"])
 
     def test_missing_file_gives_defaults(self):
         config = srv.load_config("/nonexistent/capture-streamd.toml")
         self.assertEqual(config, srv.DEFAULT_CONFIG)
         self.assertIsNot(config, srv.DEFAULT_CONFIG)
+        self.assertIsNot(config["modes"], srv.DEFAULT_CONFIG["modes"])
 
     def test_file_overrides_key(self):
         config = srv.load_config(self.write_toml('video_device = "/dev/video9"\n'))
         self.assertEqual(config["video_device"], "/dev/video9")
         self.assertEqual(config["control_port"], 47100)
 
-    def test_modes_table_replaces_builtins(self):
-        # Pinned bug: SRV-08 will keep the built-in modes; update this test then.
+    def test_modes_table_merges_with_builtins(self):
         config = srv.load_config(self.write_toml("[modes.x]\nwidth = 640\nheight = 480\nfps = 30\n"))
-        self.assertEqual(config["modes"], {"x": {"width": 640, "height": 480, "fps": 30}})
-        # default_mode still names a mode that no longer exists.
-        self.assertEqual(config["default_mode"], "720p60")
-        self.assertNotIn(config["default_mode"], config["modes"])
+        self.assertEqual(config["modes"]["x"], {"width": 640, "height": 480, "fps": 30})
+        for name in ("720p60", "1080p30", "1080p60"):
+            self.assertEqual(config["modes"][name], srv.DEFAULT_CONFIG["modes"][name])
+        srv.validate_config(config)
+
+    def test_same_name_overrides_only_that_mode(self):
+        config = srv.load_config(self.write_toml("[modes.720p60]\nwidth = 640\nheight = 480\nfps = 30\n"))
+        self.assertEqual(config["modes"]["720p60"], {"width": 640, "height": 480, "fps": 30})
+        self.assertEqual(config["modes"]["1080p60"], srv.DEFAULT_CONFIG["modes"]["1080p60"])
+        self.assertEqual(srv.DEFAULT_CONFIG["modes"]["720p60"], {"width": 1280, "height": 720, "fps": 60})
+
+    def test_default_modes_never_aliased_or_mutated(self):
+        before = {k: dict(v) for k, v in srv.DEFAULT_CONFIG["modes"].items()}
+        config = srv.load_config(self.write_toml("[modes.x]\nwidth = 640\nheight = 480\nfps = 30\n"))
+        self.assertIsNot(config["modes"], srv.DEFAULT_CONFIG["modes"])
+        self.assertEqual(srv.DEFAULT_CONFIG["modes"], before)
+        self.assertNotIn("x", srv.DEFAULT_CONFIG["modes"])
+
+    def test_non_table_modes_passed_through(self):
+        before = dict(srv.DEFAULT_CONFIG["modes"])
+        config = srv.load_config(self.write_toml("modes = 5\n"))
+        self.assertEqual(config["modes"], 5)
+        self.assertEqual(srv.DEFAULT_CONFIG["modes"], before)
+        with self.assertRaises(srv.ConfigError):
+            srv.validate_config(config)
 
     def test_bad_port_type_passes_through(self):
         # load_config is a plain loader; main() calls validate_config, which rejects this.

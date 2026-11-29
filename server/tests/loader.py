@@ -27,3 +27,8 @@ class StrictTestCase(unittest.TestCase):
         gc.collect()
         if _unraisable and result is not None:
             result.addFailure(self, (AssertionError, AssertionError("leaked: " + "; ".join(_unraisable)), None))
+
+
+class AsyncStrictTestCase(StrictTestCase, unittest.IsolatedAsyncioTestCase):
+    """StrictTestCase must come first: its run() lets the async runner finish and close the loop,
+    then checks for leaks."""

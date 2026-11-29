@@ -2,42 +2,19 @@
 
 The child is a stand-in script (the test interpreter), so neither ffmpeg nor a capture card is needed.
 """
-import gc
 import os
 import socket
 import stat
-import sys
 import tempfile
 import threading
 import unittest
 from pathlib import Path
 from unittest import mock
 
+from control_harness import STAND_IN, fd_listing
 from loader import StrictTestCase, load_module
 
 srv = load_module("capture_streamd_child", "server/capture-streamd.py")
-
-STAND_IN = f"""#!{sys.executable}
-import os, sys, time
-mode = os.environ.get("FAKE_MODE", "run")
-if mode == "exit":
-    sys.stderr.write("fake ffmpeg: boom\\n")
-    sys.exit(1)
-if mode == "silent-exit":
-    sys.exit(1)
-audio_fd = int(sys.argv[-1].split(":")[1])
-sys.stderr.write("fake ffmpeg: started\\n")
-sys.stderr.flush()
-while True:
-    os.write(audio_fd, b"\\0" * 960)
-    os.write(1, b"\\xff\\xd8\\xff" + b"\\1" * 100 + b"\\xff\\xd9")
-    time.sleep(0.01)
-"""
-
-
-def fd_listing():
-    gc.collect()
-    return sorted(os.listdir("/dev/fd"))
 
 
 class ChildCase(StrictTestCase):

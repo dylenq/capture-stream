@@ -374,11 +374,73 @@ class Streamer:
             stream.close()
 
 
+class Session:
+    """Everything one client's stream needs; a restart reuses it, a takeover replaces it."""
+
+    def __init__(self, gen, owner, mode, mode_name, ip, video_port, audio_port):
+        self.gen = gen
+        self.owner = owner  # the client's StreamWriter, compared by identity
+        self.mode = mode
+        self.mode_name = mode_name
+        self.ip = ip
+        self.video_port = video_port
+        self.audio_port = audio_port
+        self.counters = Counters()
+        self.streamer = None
+        self.supervisor = None
+        self.restarts = []  # time.monotonic() of each ffmpeg restart
+
+
+async def start_streamer(streamer):
+    """Start a streamer on a worker thread. If this coroutine is cancelled while the thread is still
+    starting it, whoever finishes second stops the streamer, so a start never outlives its owner."""
+    state = {"lock": threading.Lock(), "done": False, "abandoned": False}
+
+    def work():
+        streamer.start()  # on failure it cleaned itself up and raises
+        with state["lock"]:
+            stop_now = state["abandoned"]
+            state["done"] = True
+        if stop_now:
+            streamer.stop()
+
+    try:
+        await asyncio.to_thread(work)
+    except asyncio.CancelledError:
+        with state["lock"]:
+            state["abandoned"] = True
+            finished = state["done"]
+        if finished:  # start won the race and nobody took the streamer
+            threading.Thread(target=streamer.stop, daemon=True).start()
+        raise
+
+
+async def send_quietly(writer, obj):
+    """Send a control message that nobody may wait for: a stalled or gone client is skipped."""
+    try:
+        await asyncio.wait_for(send(writer, obj), 1.0)
+    except (OSError, TimeoutError, RuntimeError):
+        pass
+
+
 class Server:
     def __init__(self, config):
         self.config = config
-        self.session = None  # (writer, Streamer)
-        self.lock = asyncio.Lock()
+        self.session = None  # the current Session; only Server transitions assign it
+        self.lock = asyncio.Lock()  # held across every start and stop, never re-entered
+        self.streamer_factory = Streamer
+        self.sleep = asyncio.sleep  # test seam for the restart backoff
+        self.next_gen = 0
+        self.closing = False
+        self.writers = set()
+        self._tasks = set()
+
+    def _spawn(self, coro):
+        """Run coro as a task the loop cannot drop (it only holds tasks weakly)."""
+        task = asyncio.ensure_future(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
 
     async def run_hook(self, name):
         """Run a configured hook; return its exit status, or None if it timed out or there is none."""
@@ -402,35 +464,87 @@ class Server:
             log.warning("%s hook exited with status %s", name, proc.returncode)
         return proc.returncode
 
-    async def stop_session(self, owner=None, replaced_by=None):
-        """Stop the current session; with owner, only if that client owns it.
-        With replaced_by, tell the previous owner (if it's someone else) why it stopped."""
-        async with self.lock:
-            if self.session is None or (owner is not None and self.session[0] is not owner):
-                return
-            old_writer, streamer = self.session
-            self.session = None
-        await asyncio.to_thread(streamer.stop)
+    async def _stop_locked(self):
+        """Stop the current session and run post_stop. The caller holds self.lock. Returns the old session."""
+        session, self.session = self.session, None
+        if session is None:
+            return None
+        task = session.supervisor
+        if task is not None and task is not asyncio.current_task():
+            task.cancel()
+        if session.streamer is not None:
+            await asyncio.to_thread(session.streamer.stop)
         await self.run_hook("post_stop")
-        if replaced_by is not None and old_writer is not replaced_by:
+        return session
+
+    async def stop_session(self, owner=None):
+        """Stop the current session; with owner, only if that client owns it. Shielded so a dropped
+        client cannot abandon a half-done stop."""
+        return await asyncio.shield(self._spawn(self._stop_transition(owner)))
+
+    async def _stop_transition(self, owner):
+        async with self.lock:
+            if self.session is None or (owner is not None and self.session.owner is not owner):
+                return None
+            return await self._stop_locked()
+
+    async def start_session(self, writer, peer_ip, request):
+        """Replace any session with a new one. Returns None, or the error text for the client."""
+        return await asyncio.shield(self._spawn(self._start_transition(writer, peer_ip, request)))
+
+    async def _start_transition(self, writer, peer_ip, request):
+        old = None
+        error = None
+        async with self.lock:
+            if self.closing:
+                return "server is shutting down"
+            old = await self._stop_locked()
+            self.next_gen += 1
+            session = Session(self.next_gen, writer, request["mode"], request["mode_name"], peer_ip,
+                              request["video_port"], request["audio_port"])
+            await self.run_hook("pre_start")
+            streamer = self.streamer_factory(self.config, session.mode, peer_ip, session.video_port,
+                                             session.audio_port, session.counters)
             try:
-                await send(old_writer, {"type": "stopped", "reason": "another client connected"})
-            except ConnectionError:
-                pass
+                await start_streamer(streamer)
+            except Exception as e:
+                error = f"couldn't start ffmpeg: {e}"
+                log.error("%s (client %s)", error, peer_ip)
+                await self.run_hook("post_stop")  # pre_start ran, so pair it
+            else:
+                session.streamer = streamer
+                self.session = session
+                log.info("streaming %s %dx%d@%d to %s", session.mode_name, session.mode["width"],
+                         session.mode["height"], session.mode["fps"], peer_ip)
+        # A stalled client must never hold up a transition, so the notice goes out after the lock.
+        if old is not None and old.owner is not writer:
+            await send_quietly(old.owner, {"type": "stopped", "reason": "another client connected"})
+        return error
+
+    async def shutdown(self):
+        """Refuse new hellos, stop the session (post_stop), then drop every control connection."""
+        async with self.lock:
+            self.closing = True
+        await self.stop_session()
+        for w in list(self.writers):
+            w.close()
 
     async def handle(self, reader, writer):
         peer_ip = writer.get_extra_info("peername")[0]
         log.info("client connected from %s", peer_ip)
+        self.writers.add(writer)
         try:
             await self.serve_client(reader, writer, peer_ip)
         except (ConnectionError, asyncio.IncompleteReadError):
             pass
         finally:
             await self.stop_session(owner=writer)
+            self.writers.discard(writer)
             writer.close()
             log.info("client %s gone", peer_ip)
 
     async def serve_client(self, reader, writer, peer_ip):
+        modes = self.config["modes"]
         while True:
             try:
                 line = await asyncio.wait_for(reader.readline(), timeout=PING_TIMEOUT)
@@ -448,36 +562,27 @@ class Server:
                 await send(writer, {"type": "pong", "t": msg.get("t"), "server_t": time.time()})
                 await self.check_frames(writer)
             elif kind == "hello":
-                await self.start_session(writer, peer_ip, msg)
+                request, error = parse_hello(msg, self.config)
+                if request is None:
+                    await send(writer, {"type": "error", "message": error, "modes": list(modes)})
+                    continue
+                error = await self.start_session(writer, peer_ip, request)
+                if error is not None:
+                    await send(writer, {"type": "error", "message": error, "fatal": True})
+                else:
+                    await send(writer, {"type": "ok", "mode": request["mode_name"], "modes": list(modes),
+                                        **request["mode"]})
             elif kind == "bye":
                 return
 
-    async def start_session(self, writer, peer_ip, msg):
-        modes = self.config["modes"]
-        request, error = parse_hello(msg, self.config)
-        if request is None:
-            await send(writer, {"type": "error", "message": error, "modes": list(modes)})
-            return
-        mode, mode_name = request["mode"], request["mode_name"]
-        await self.stop_session(replaced_by=writer)
-        await self.run_hook("pre_start")
-        streamer = Streamer(self.config, mode, peer_ip,
-                            request["video_port"], request["audio_port"])
-        await asyncio.to_thread(streamer.start)
-        async with self.lock:
-            self.session = (writer, streamer)
-        log.info("streaming %s %dx%d@%d to %s", mode_name, mode["width"], mode["height"], mode["fps"], peer_ip)
-        await send(writer, {"type": "ok", "mode": mode_name, "modes": list(modes), **mode})
-
     async def check_frames(self, writer):
         # A frozen card opens fine but delivers nothing; tell the client instead of hanging.
-        if self.session is None or self.session[0] is not writer:
+        session = self.session
+        if session is None or session.owner is not writer or session.streamer is None:
             return
-        streamer = self.session[1]
+        streamer = session.streamer
         quiet = time.monotonic() - max(streamer.last_frame_time, streamer.started_at)
-        if not streamer.alive():
-            await send(writer, {"type": "error", "message": "ffmpeg exited; check the server log"})
-        elif quiet > NO_FRAMES_TIMEOUT:
+        if streamer.alive() and quiet > NO_FRAMES_TIMEOUT:
             await send(writer, {"type": "error", "message":
                                 "no frames from the capture card; check the source or replug the card"})
 

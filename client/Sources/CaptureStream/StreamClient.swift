@@ -261,7 +261,7 @@ final class StreamClient: ObservableObject {
         // Audio is heard after it also waits in the jitter buffer and the output device.
         snapshot.audioDelayMs = snapshot.audioDelayMs.map { $0 + audio.queuedMs + audio.outputLatencyMs }
         if logStats {
-            print(snapshot.logLine + (video.upscaleStatus.map { "  metalfx \($0)" } ?? ""))
+            print(snapshot.logLine(metalfx: video.upscaleStatus))
             fflush(stdout)
         }
     }
@@ -310,6 +310,7 @@ final class StreamClient: ObservableObject {
             // Keep the offset from the fastest round trip: it has the least queueing error.
             guard let sent = msg["t"] as? Double, let server = msg["server_t"] as? Double else { return }
             let rtt = wall - sent
+            stats.setRTT(ms: rtt * 1000)
             if rtt <= bestRTT {
                 bestRTT = rtt
                 stats.setClockOffset(micros: (server - (sent + wall) / 2) * 1_000_000)

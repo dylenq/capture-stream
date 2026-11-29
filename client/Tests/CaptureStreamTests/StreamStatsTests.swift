@@ -82,13 +82,35 @@ final class StreamStatsTests: XCTestCase {
         s.droppedLastSecond = 3; s.droppedTotal = 120
         s.incompleteLastSecond = 2; s.incompleteTotal = 80
         s.videoDelayMs = 5; s.audioGaps = 1
+        s.rttMs = 4.4
         return s
     }
 
     func testLossTextAndLogLineFormat() {
         XCTAssertEqual(Self.sample.lossText, "dropped 3/s, 120 total \u{00B7} incomplete 2/s, 80 total")
         XCTAssertEqual(Self.sample.logLine,
-                       "fps 59.9  mbps 44.5  dropped 3 (120 total)  incomplete 2 (80 total)  video 5ms  audio -  gaps 1  skips 0")
+                       "fps 59.9  mbps 44.5  dropped 3 (120 total)  incomplete 2 (80 total)  video 5ms  audio -  gaps 1  skips 0  rtt 4ms")
+    }
+
+    /// `rtt` is the last field, also when the upscale status is added, and shows `-` before the first pong.
+    func testRTTIsTheLastFieldAndDashWithoutAPong() {
+        XCTAssertTrue(Self.sample.logLine(metalfx: "1920×1080 → 3840×2160").hasSuffix(
+            "  metalfx 1920×1080 → 3840×2160  rtt 4ms"))
+        var none = Self.sample
+        none.rttMs = nil
+        XCTAssertTrue(none.logLine.hasSuffix("skips 0  rtt -"), none.logLine)
+    }
+
+    /// The snapshot carries the newest round trip, not the smallest, and a reset forgets it.
+    func testSnapshotCarriesTheNewestRTTUntilReset() {
+        let stats = StreamStats()
+        XCTAssertNil(stats.snapshot().rttMs)
+        stats.setRTT(ms: 3)
+        stats.setRTT(ms: 90)
+        XCTAssertEqual(stats.snapshot().rttMs, 90)
+        XCTAssertEqual(stats.snapshot().rttMs, 90, "a snapshot does not clear it")
+        stats.reset()
+        XCTAssertNil(stats.snapshot().rttMs)
     }
 
     /// delay-compare.sh takes ` video NNms`, e2e-reconnect.sh takes fields 1 and 2 (`fps`, a number above 0).
@@ -105,5 +127,6 @@ final class StreamStatsTests: XCTestCase {
         let v = try XCTUnwrap(line.range(of: "video")).lowerBound
         XCTAssertLessThan(d, i)
         XCTAssertLessThan(i, v)
+        XCTAssertLessThan(v, try XCTUnwrap(line.range(of: "rtt")).lowerBound, "rtt is appended at the end")
     }
 }

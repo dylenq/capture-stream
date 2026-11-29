@@ -15,6 +15,8 @@ final class StreamStats {
         var audioDelayMs: Double?
         var audioGaps = 0
         var audioSkips = 0
+        /// Round trip of the newest ping/pong on the control channel, which tells a bad link from a slow client.
+        var rttMs: Double?
     }
 
     private let lock = OSAllocatedUnfairLock()
@@ -30,11 +32,14 @@ final class StreamStats {
     private var audioDelays: [Double] = []
     private var audioGaps = 0
     private var audioSkips = 0
+    private var rttMs: Double?
     private var lastSnapshot = Date()
 
     /// Frames shown since the session began; unlike the per-second counters, `snapshot` does not clear it.
     var framesShownTotal: Int { locked { shownTotal } }
     func setClockOffset(micros: Double) { locked { clockOffsetMicros = micros } }
+    /// The newest pong's round trip, not the best one, so it rises when the link degrades.
+    func setRTT(ms: Double) { locked { rttMs = ms } }
     func addVideoBytes(_ n: Int) { locked { videoBytes += n } }
     func addDroppedFrames(_ n: Int) { guard n > 0 else { return }; locked { dropped += n; droppedTotal += n } }
     func addIncompleteFrames(_ n: Int) { guard n > 0 else { return }; locked { incomplete += n; incompleteTotal += n } }
@@ -55,7 +60,7 @@ final class StreamStats {
 
     func reset(now: Date = Date()) {
         locked {
-            videoBytes = 0; framesShown = 0; shownTotal = 0; dropped = 0; droppedTotal = 0
+            videoBytes = 0; framesShown = 0; shownTotal = 0; dropped = 0; droppedTotal = 0; rttMs = nil
             incomplete = 0; incompleteTotal = 0
             videoDelays.removeAll(); audioDelays.removeAll(); audioGaps = 0; audioSkips = 0
             lastSnapshot = now
@@ -70,7 +75,7 @@ final class StreamStats {
                              droppedLastSecond: dropped, droppedTotal: droppedTotal,
                              incompleteLastSecond: incomplete, incompleteTotal: incompleteTotal,
                              videoDelayMs: median(videoDelays), audioDelayMs: median(audioDelays),
-                             audioGaps: audioGaps, audioSkips: audioSkips)
+                             audioGaps: audioGaps, audioSkips: audioSkips, rttMs: rttMs)
             lastSnapshot = now
             videoBytes = 0; framesShown = 0; dropped = 0; incomplete = 0
             videoDelays.removeAll(keepingCapacity: true); audioDelays.removeAll(keepingCapacity: true)
@@ -101,12 +106,17 @@ extension StreamStats.Snapshot {
     }
 
     /// The `--log-stats` line. client/scripts/delay-compare.sh reads ` video NNms` and e2e-reconnect.sh reads the
-    /// first two fields (`fps`, a number), so new fields go between existing ones and `fps` stays first.
-    var logLine: String {
+    /// first two fields (`fps`, a number), so `fps` stays first and new fields go at the end, after `metalfx`.
+    var logLine: String { logLine(metalfx: nil) }
+
+    /// The same line with the upscale status (`metalfx 1920x1080 -> 3840x2160`) before the final `rtt` field.
+    func logLine(metalfx: String?) -> String {
         String(format: "fps %.1f  mbps %.1f  dropped %d (%d total)  incomplete %d (%d total)  video %@  audio %@  gaps %d  skips %d",
                fps, mbps, droppedLastSecond, droppedTotal, incompleteLastSecond, incompleteTotal,
                videoDelayMs.map { String(format: "%.0fms", $0) } ?? "-",
                audioDelayMs.map { String(format: "%.0fms", $0) } ?? "-",
                audioGaps, audioSkips)
+            + (metalfx.map { "  metalfx \($0)" } ?? "")
+            + "  rtt " + (rttMs.map { String(format: "%.0fms", $0) } ?? "-")
     }
 }

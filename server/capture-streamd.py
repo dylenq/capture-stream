@@ -43,6 +43,7 @@ EOI = b"\xff\xd9"
 FFMPEG = "ffmpeg"
 MAX_FRAME_BUFFER = 16 * 1024 * 1024  # a frame that never ends must not grow the buffer without bound
 HOOK_TIMEOUT = 15.0
+KILL_WAIT = 5.0  # longest to wait for a child to disappear after SIGKILL before abandoning it
 SEND_TIMEOUT = 2.0  # longest any control send may wait on a client before that client is dropped
 RESTART_DELAYS = (1.0, 2.0, 4.0)  # wait before each ffmpeg restart inside RESTART_WINDOW
 RESTART_WINDOW = 60.0
@@ -268,7 +269,10 @@ class Streamer:
                     os.killpg(p.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
-                p.wait()
+                try:
+                    p.wait(timeout=KILL_WAIT)  # a process stuck in the kernel can outlive SIGKILL
+                except subprocess.TimeoutExpired:
+                    log.error("ffmpeg pid %d did not exit after SIGKILL; abandoning it", p.pid)
 
     def _release(self):
         # Order matters: the readers close their own descriptors when ffmpeg dies; the socket
@@ -459,7 +463,10 @@ class Server:
                 os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            await proc.wait()
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=KILL_WAIT)
+            except asyncio.TimeoutError:
+                log.error("%s hook pid %d did not exit after SIGKILL; abandoning it", name, proc.pid)
             log.warning("%s hook timed out", name)
             return None
         if proc.returncode != 0:

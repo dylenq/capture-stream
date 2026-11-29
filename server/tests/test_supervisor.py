@@ -90,6 +90,69 @@ class SupervisorTest(ControlTest):
         streamer.crash()
         self.assertEqual((await c.recv())["message"], f"capture restarted: {STDERR}")
 
+class SupervisorFailureTest(ControlTest):
+    """An unexpected exception must end the session the way a give-up does, never strand it."""
+
+    async def hello_ok(self):
+        c = await self.connect()
+        self.assertEqual((await self.hello(c))["type"], "ok")
+        return c
+
+    async def assert_gave_up(self, c, message):
+        self.assertEqual((await c.recv())["message"], f"capture restarted: {STDERR}")
+        self.assertEqual(await c.recv(), {"type": "error", "message": message, "fatal": True})
+        await self.eventually(lambda: self.server.session is None, "session cleared")
+        self.assertEqual(self.hooks, ["pre_start", "post_stop"])
+        self.assertEqual(len(self.factory.live()), 0)
+        await c.send({"type": "ping"})
+        self.assertEqual((await c.recv())["type"], "pong")  # the connection itself is fine
+
+    async def test_factory_failure_on_restart_gives_up(self):
+        c = await self.hello_ok()
+
+        def failing(*args):
+            raise OSError(24, "Too many open files")
+
+        self.server.streamer_factory = failing
+        self.factory.made[0].crash()
+        await self.assert_gave_up(c, f"ffmpeg exited: {STDERR}")
+
+    async def test_unexpected_exception_in_the_supervisor_gives_up_and_is_logged(self):
+        async def broken_sleep(delay):
+            raise RuntimeError("boom")
+
+        self.server.sleep = broken_sleep
+        c = await self.hello_ok()
+        with self.assertLogs(srv.log, "ERROR") as logs:
+            self.factory.made[0].crash()
+            await self.assert_gave_up(c, "internal error; see the server log")
+        self.assertTrue(any("boom" in line for line in logs.output), logs.output)
+
+    async def test_streamer_factory_failure_on_first_start_is_fatal_and_paired(self):
+        def failing(*args):
+            raise OSError(24, "Too many open files")
+
+        self.server.streamer_factory = failing
+        c = await self.connect()
+        reply = await self.hello(c)
+        self.assertEqual(reply["type"], "error")
+        self.assertIs(reply["fatal"], True)
+        self.assertTrue(reply["message"].startswith("couldn't start ffmpeg: "), reply)
+        self.assertEqual(self.hooks, ["pre_start", "post_stop"])
+        self.assertIsNone(self.server.session)
+        await c.send({"type": "ping"})
+        self.assertEqual((await c.recv())["type"], "pong")
+
+    async def test_cancelling_the_supervisor_is_not_a_failure(self):
+        c = await self.hello_ok()
+        task = self.server.session.supervisor
+        task.cancel()
+        await asyncio.wait_for(asyncio.wait([task]), 2)
+        self.assertTrue(task.cancelled())
+        self.assertIsNotNone(self.server.session)  # cancelling is not the give-up path
+        self.assertEqual(self.hooks, ["pre_start"])
+        await c.close()
+
 
 if __name__ == "__main__":
     unittest.main()

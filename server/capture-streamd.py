@@ -421,7 +421,7 @@ async def send_quietly(writer, obj):
     """Send a control message that nobody may wait for: a stalled or gone client is skipped."""
     try:
         await send(writer, obj)
-    except (OSError, RuntimeError):  # TimeoutError is an OSError
+    except Exception:  # a stalled, gone or broken client is skipped; TimeoutError is an OSError
         pass
 
 
@@ -506,9 +506,9 @@ class Server:
             session = Session(self.next_gen, writer, request["mode"], request["mode_name"], peer_ip,
                               request["video_port"], request["audio_port"])
             await self.run_hook("pre_start")
-            streamer = self.streamer_factory(self.config, session.mode, peer_ip, session.video_port,
-                                             session.audio_port, session.counters)
             try:
+                streamer = self.streamer_factory(self.config, session.mode, peer_ip, session.video_port,
+                                                 session.audio_port, session.counters)
                 await start_streamer(streamer)
             except Exception as e:
                 error = f"couldn't start ffmpeg: {e}"
@@ -537,6 +537,18 @@ class Server:
         return self.session is not None and self.session.gen == session.gen
 
     async def _supervise(self, session):
+        """Run the supervisor loop; anything unexpected ends the session like a give-up, never strands it."""
+        try:
+            await self._supervise_loop(session)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("supervisor for the stream to %s failed", session.ip)
+            async with self.lock:
+                if self._current(session):
+                    await self._give_up(session, "internal error; see the server log")
+
+    async def _supervise_loop(self, session):
         """Keep one session's ffmpeg running: restart it, or give up and tell the client."""
         while True:
             streamer = session.streamer
@@ -545,7 +557,8 @@ class Server:
                 if not self._current(session):
                     return
                 reason = streamer.last_stderr()
-                delay = restart_delay(session.restarts, time.monotonic())
+                now = time.monotonic()
+                delay = restart_delay(session.restarts, now)
                 await asyncio.to_thread(streamer.stop)  # frees the card, threads and socket during the backoff
                 if delay is None:
                     return await self._give_up(session, with_reason("ffmpeg exited", reason))
@@ -558,9 +571,9 @@ class Server:
             async with self.lock:
                 if not self._current(session):
                     return
-                new = self.streamer_factory(self.config, session.mode, session.ip, session.video_port,
-                                            session.audio_port, session.counters)
                 try:
+                    new = self.streamer_factory(self.config, session.mode, session.ip, session.video_port,
+                                                session.audio_port, session.counters)
                     await start_streamer(new)
                 except Exception as e:
                     log.error("restart failed for %s: %s", session.ip, e)
@@ -570,7 +583,10 @@ class Server:
     async def _give_up(self, session, message):
         """Runs in the supervisor task with the lock held: end the session, then tell its owner."""
         log.error("giving up on the stream to %s: %s", session.ip, message)
-        await self._stop_locked()
+        try:
+            await self._stop_locked()
+        except Exception:
+            log.exception("stopping the session to %s failed", session.ip)
         self._spawn(send_quietly(session.owner, {"type": "error", "message": message, "fatal": True}))
 
     async def shutdown(self):

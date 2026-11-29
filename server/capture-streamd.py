@@ -68,6 +68,29 @@ def load_config(path):
     return config
 
 
+def split_frames(buf):
+    """Remove and return every complete JPEG in buf; leave the unfinished remainder."""
+    frames = []
+    while True:
+        start = buf.find(SOI)
+        if start < 0:
+            del buf[:max(0, len(buf) - 2)]
+            break
+        if start:
+            del buf[:start]
+        end = buf.find(EOI, 3)
+        next_start = buf.find(SOI, 3)
+        if end >= 0 and (next_start < 0 or end < next_start):
+            frame_end = end + 2
+        elif next_start >= 0:
+            frame_end = next_start
+        else:
+            break
+        frames.append(bytes(buf[:frame_end]))
+        del buf[:frame_end]
+    return frames
+
+
 def now_us():
     return int(time.time() * 1_000_000)
 
@@ -170,24 +193,9 @@ class Streamer:
             if not chunk:
                 break
             buf += chunk
-            while True:
-                start = buf.find(SOI)
-                if start < 0:
-                    del buf[:max(0, len(buf) - 2)]
-                    break
-                if start:
-                    del buf[:start]
-                end = buf.find(EOI, 3)
-                next_start = buf.find(SOI, 3)
-                if end >= 0 and (next_start < 0 or end < next_start):
-                    frame_end = end + 2
-                elif next_start >= 0:
-                    frame_end = next_start
-                else:
-                    break
+            for frame in split_frames(buf):
                 frame_id = (frame_id + 1) & 0xFFFFFFFF
-                self._send_frame(frame_id, bytes(buf[:frame_end]))
-                del buf[:frame_end]
+                self._send_frame(frame_id, frame)
         log.info("video stream ended")
 
     def _audio_loop(self, fd):

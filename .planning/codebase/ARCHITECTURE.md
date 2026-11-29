@@ -161,7 +161,7 @@ Rules a change must keep (server):
 | `"control"` queue (`.userInitiated`, `StreamClient.controlQueue`) | `NWConnection` callbacks and the 1 s `DispatchSourceTimer`. Each stamps the arrival time with `StreamClient.clock()` and hops to main with the token; nothing else runs here |
 | `VideoPipeline.queue` (`"video"`, serial, `.userInteractive`) | All reassembly and decode state: `assembler` (`FrameAssembler`), `session`, `jpegFormat`, `size`, `hardwareFailures`, `useSoftwareDecoder`, `generation`, `presentedSeq`, `shownSeq`; `UDPReceiver` for video runs here; `renderer.enqueue` and `renderer.flush`; `reset` hops here |
 | VideoToolbox thread | The output handler only stores `(status, image)` in a local `OSAllocatedUnfairLock` box; `decodeAndShow` on the video queue reads it after `VTDecompressionSessionDecodeFrame` returns |
-| Metal completion thread | `Upscaler` completion calls `showLater`, which does `queue.async` back to the video queue, re-checks `generation` and `seq > shownSeq`, then `show` and `stats.frameShown` |
+| Metal completion thread | `Upscaler` completion calls `showLater`, which does `queue.async` back to the video queue, re-checks `generation` and `seq > shownSeq`, then `show` and `stats.frameShown`. Measured on the real link (1080p60): the hop waits a median 0.03 ms and p90 1-3 ms for the video queue, about 1 ms of delay in all; a lock-based display step was considered and not made |
 | `"audio"` queue (`.userInteractive`) | `UDPReceiver` for audio, `Wire.parseAudio`, `AudioPlayer.handle` |
 | CoreAudio real-time thread | `AudioPlayer.render` (`AVAudioSourceNode` block) |
 | Global queue / `Atomic` guard | `WebRTCBridge.postOffer` callbacks |

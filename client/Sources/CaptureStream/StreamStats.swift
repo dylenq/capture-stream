@@ -14,10 +14,11 @@ final class StreamStats {
         var audioSkips = 0
     }
 
-    private var lock = os_unfair_lock()
+    private let lock = OSAllocatedUnfairLock()
     private var clockOffsetMicros = 0.0 // server clock minus ours
     private var videoBytes = 0
     private var framesShown = 0
+    private var shownTotal = 0
     private var dropped = 0
     private var droppedTotal = 0
     private var videoDelays: [Double] = []
@@ -26,6 +27,8 @@ final class StreamStats {
     private var audioSkips = 0
     private var lastSnapshot = Date()
 
+    /// Frames shown since the session began; unlike the per-second counters, `snapshot` does not clear it.
+    var framesShownTotal: Int { locked { shownTotal } }
     func setClockOffset(micros: Double) { locked { clockOffsetMicros = micros } }
     func addVideoBytes(_ n: Int) { locked { videoBytes += n } }
     func addDroppedFrames(_ n: Int) { guard n > 0 else { return }; locked { dropped += n; droppedTotal += n } }
@@ -35,6 +38,7 @@ final class StreamStats {
     func frameShown(captureMicros: UInt64, at now: Double = nowMicros()) {
         locked {
             framesShown += 1
+            shownTotal += 1
             videoDelays.append(delayMs(captureMicros, now: now))
         }
     }
@@ -45,7 +49,7 @@ final class StreamStats {
 
     func reset(now: Date = Date()) {
         locked {
-            videoBytes = 0; framesShown = 0; dropped = 0; droppedTotal = 0
+            videoBytes = 0; framesShown = 0; shownTotal = 0; dropped = 0; droppedTotal = 0
             videoDelays.removeAll(); audioDelays.removeAll(); audioGaps = 0; audioSkips = 0
             lastSnapshot = now
         }
@@ -77,8 +81,6 @@ final class StreamStats {
     }
 
     private func locked<T>(_ body: () -> T) -> T {
-        os_unfair_lock_lock(&lock)
-        defer { os_unfair_lock_unlock(&lock) }
-        return body()
+        lock.withLockUnchecked { body() }
     }
 }

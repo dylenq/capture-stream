@@ -43,4 +43,18 @@ final class StreamStatsTests: XCTestCase {
     func testNoFramesNoDelay() {
         XCTAssertNil(StreamStats().snapshot().videoDelayMs)
     }
+
+    func testFramesShownTotalSurvivesSnapshotAndClearsOnReset() {
+        let stats = StreamStats()
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        stats.reset(now: t0)
+        XCTAssertEqual(stats.framesShownTotal, 0)
+        for _ in 0..<5 { stats.frameShown(captureMicros: 1) }
+        _ = stats.snapshot(now: t0.addingTimeInterval(1))
+        XCTAssertEqual(stats.framesShownTotal, 5)
+        stats.frameShown(captureMicros: 1)
+        XCTAssertEqual(stats.framesShownTotal, 6)
+        stats.reset(now: t0.addingTimeInterval(2))
+        XCTAssertEqual(stats.framesShownTotal, 0)
+    }
 }

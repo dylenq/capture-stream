@@ -381,16 +381,26 @@ class Server:
         self.lock = asyncio.Lock()
 
     async def run_hook(self, name):
+        """Run a configured hook; return its exit status, or None if it timed out or there is none."""
         command = self.config.get(name) or ""
         if not command:
-            return
+            return None
         log.info("running %s hook", name)
-        proc = await asyncio.create_subprocess_shell(command)
+        # Own session: the shell is the group leader, so a timeout can kill everything it started.
+        proc = await asyncio.create_subprocess_shell(command, start_new_session=True)
         try:
-            await asyncio.wait_for(proc.wait(), timeout=15)
+            await asyncio.wait_for(proc.wait(), timeout=HOOK_TIMEOUT)
         except asyncio.TimeoutError:
-            proc.kill()
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            await proc.wait()
             log.warning("%s hook timed out", name)
+            return None
+        if proc.returncode != 0:
+            log.warning("%s hook exited with status %s", name, proc.returncode)
+        return proc.returncode
 
     async def stop_session(self, owner=None, replaced_by=None):
         """Stop the current session; with owner, only if that client owns it.

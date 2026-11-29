@@ -3,9 +3,14 @@
 
   python3 tools/probe.py <server-host> [--mode 720p60] [--seconds 10] [--save-frame frame.jpg]
 
-Reports complete/incomplete video frames, frame rate, bitrate, audio packet gaps, and the
+Reports complete, incomplete and missing video frames, frame rate, bitrate, audio packet gaps, and the
 capture-to-receive delay (using the ping/pong clock offset). Useful for checking a server
 without the Mac app.
+
+Frame loss is counted over the span from the first to the last complete frame ID:
+  incomplete  frames of which at least one datagram arrived but not all of them
+  missing     frame IDs of which no datagram arrived: lost whole on the network, or never sent
+              (the server's pacer drops a frame whole when the next one arrives before it was sent)
 """
 import argparse
 import json
@@ -18,6 +23,21 @@ import time
 
 VIDEO_HEADER = struct.Struct("!2sBBIHHQ")
 AUDIO_HEADER = struct.Struct("!2sBBIQ")
+
+
+def frame_loss(complete, partial):
+    """(incomplete, missing) over the span of complete frame IDs.
+
+    `complete` holds the IDs of the frames that arrived whole and `partial` the IDs of frames of which only
+    some datagrams arrived. Partial frames outside the span (the one still arriving when the run ends) are
+    not counted, because no later complete frame shows they were given up on."""
+    if not complete:
+        return 0, 0
+    low, high = min(complete), max(complete)
+    span = high - low + 1
+    done = set(complete)  # a late duplicate datagram of a finished frame makes a stray entry in `partial`
+    incomplete = sum(1 for fid in set(partial) - done if low <= fid <= high)
+    return incomplete, span - len(complete) - incomplete
 
 
 def main():
@@ -108,11 +128,11 @@ def main():
 
     offset = min(offsets)[1] if offsets else 0.0
     to_ms = lambda pairs: [((t + offset) - c / 1e6) * 1000 for t, c in pairs[30:]]
-    seen = (max(complete) - min(complete) + 1) if complete else 0
+    incomplete, missing = frame_loss(complete, frames)  # what is left in `frames` never completed
     gaps = sum(1 for x, y in zip(audio_seqs, audio_seqs[1:]) if y != x + 1)
     print(f"messages: {messages}")
     print(f"clock offset (server - here): {offset * 1000:.1f} ms, best rtt {min(offsets)[0] * 1000:.1f} ms" if offsets else "no pongs")
-    print(f"video: {len(complete)} complete frames, {seen - len(complete)} incomplete, "
+    print(f"video: {len(complete)} complete frames, {incomplete} incomplete, {missing} missing, "
           f"{len(complete) / a.seconds:.1f} fps, {video_bytes * 8 / a.seconds / 1e6:.1f} Mbps")
     for name, pairs in (("video", video_delays), ("audio", audio_delays)):
         d = sorted(to_ms(pairs))

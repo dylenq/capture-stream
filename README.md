@@ -182,8 +182,10 @@ is dropped.
 
 Groups are at least 1 ms apart. Raising `pace_fraction` gives more, smaller groups at the cost of more
 delay; `pace_burst` is only the smallest group size. Pacing runs on its own thread. On this project's
-loopback test (720p60 and 1080p60) it cost about 1 to 2 percent of one core, which is inside the
-measurement noise. `pace = false` removes it. To turn pacing off, set `pace = false` in
+loopback test (720p60 and 1080p60) on the development Mac, the difference between pacing on and off was
+within measurement noise, a few percent of one core either way (`python3 server/tests/pace_evidence.py`
+prints it). To check on the Linux box, run `top -H -p <server pid>` while streaming and look at the busiest
+thread other than ffmpeg's, or compare the server's CPU with `pace = false`. To turn pacing off, set `pace = false` in
 `~/.config/capture-stream/config.toml` and run `systemctl --user restart capture-streamd`.
 
 The demo source writes about 20 frames in its first 100 ms. With pacing on the server drops most of them,
@@ -194,15 +196,26 @@ In the stats overlay and in `--log-stats`, `dropped` counts frame numbers that w
 frames the server's pacer dropped. `incomplete` is the part of that where some packets arrived but not all.
 It is only reported when the next frame completes, so it does not move during a total outage.
 
+`tools/probe.py` counts loss over the frame IDs between its first and last complete frame, in two figures.
+`incomplete` is frames of which at least one packet arrived but not all of them, which means packets lost
+on the network. `missing` is frame IDs of which no packet arrived, which means a frame lost whole on the
+network or one the server's pacer dropped before sending anything (the `M` in the stop line). The `video:`
+line reads `video: 480 complete frames, 3 incomplete, 17 missing, 60.0 fps, 44.4 Mbps`.
+
 To find out whether pacing helps on your link, run these from the Mac, from the same spot each time:
 
 1. With the default config, run `python3 tools/probe.py <server> --mode 1080p60 --seconds 60` and keep the
    whole output.
 2. Set `pace = false`, restart the service, and run the same command again. Do the pair twice (on, off,
    on, off), because Wi-Fi varies from minute to minute.
-3. Compare each pair: the `video:` complete and incomplete counts, the `capture->receive delay` median,
-   and the `video packet spread` line (about 4.2 ms with pacing on at 60 fps, under 1 ms off).
-4. If pacing adds more than 3 ms of delay and the incomplete count is not lower, set `pace = false`.
+3. Compare each pair: the `video:` line's incomplete and missing counts, the `capture->receive delay`
+   median, and the `video packet spread` line (about 4.2 ms with pacing on at 60 fps, under 1 ms off).
+   Also read the server's stop line on the Linux box (`journalctl --user -u capture-streamd`,
+   `stopped after N frames, M dropped by the pacer`) for each paced run.
+4. Add incomplete and missing for each run. For a paced run take M away from that sum as well, because M is
+   frames the server dropped itself, not frames the network lost; the first second of a paced run accounts for
+   most of M. If pacing adds more than 3 ms of delay and that figure is not lower than with pacing off, set
+   `pace = false`.
 5. Report the card's frame size: the `video:` Mbps divided by fps gives bytes per frame, and that divided
    by 1380 gives packets per frame.
 
@@ -222,8 +235,8 @@ the app:
 python3 tools/probe.py <server> --mode 720p60
 ```
 
-It connects, receives for 10 s and reports complete/incomplete frames, frame rate, bandwidth, audio gaps
-and delay.
+It connects, receives for 10 s and reports complete, incomplete and missing frames, frame rate, bandwidth,
+audio gaps and delay.
 
 ## FAQ
 

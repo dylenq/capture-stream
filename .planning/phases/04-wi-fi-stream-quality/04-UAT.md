@@ -12,7 +12,9 @@ Three scripted runs, one status line each:
 
 Other checks: Python suite under `-X dev -W error` 191 tests, OK; `tools/smoke.sh` exit 0 with the default config (303 complete, 17 incomplete, spread 4.3 ms, delay 4.6 ms) and with `SMOKE_TOML_EXTRA='pace = false'` (321 complete, 0 incomplete, spread 0.7 ms, delay 1.1 ms); `swift build -c release`, `swift test` and `swift test --sanitize=thread`: 116 tests each, 1 skipped (the opt-in benchmark), no ThreadSanitizer warning.
 
-On loopback the incomplete counts with pacing on (15 to 21) are the demo ffmpeg's burst of frames in its first 100 ms, which the pacer drops. They are not network loss. Loopback cannot show whether pacing reduces loss on Wi-Fi; that is item 1.
+The "incomplete" figures above (15 to 21 with pacing on) were recorded before the probe split its loss count: they are incomplete plus missing in today's terms. Since the split, `pace_evidence.py` shows incomplete 0 and missing 19 to 21 with pacing on, matching the server's "dropped by the pacer" count. Those are the demo ffmpeg's burst of frames in its first 100 ms, which the pacer drops whole; they are not network loss. Loopback cannot show whether pacing reduces loss on Wi-Fi; that is item 1.
+
+What the figures mean: `incomplete` is frames of which some packets arrived but not all (packets lost on the network); `missing` is frame IDs of which no packet arrived (lost whole on the network, or dropped whole by the server's pacer); `M` in the server's stop line is the frames the pacer dropped.
 
 ## Owner items
 
@@ -25,13 +27,13 @@ Run from the Mac, from the same spot, with no other heavy traffic, against the L
 3. On the Linux box set `pace = false`, run `systemctl --user restart capture-streamd`, and run the same probe command again from the same place. Save the output.
 4. Repeat steps 1 to 3 once more so you have two paced and two unpaced runs.
 5. Write down, for each run:
-   - the `video:` line: complete and incomplete frame counts, fps and Mbps;
+   - the `video:` line: complete, incomplete and missing frame counts, fps and Mbps;
    - the `video capture->receive delay` median;
    - the `video packet spread` line (about 4.2 ms with pacing on at 60 fps, under 1 ms with it off). A paced spread well above 4.5 ms means the pacer thread is being delayed; raise `PACE_SPIN` in `server/capture-streamd.py` rather than changing the config;
-   - on the Linux box, the stop line in `journalctl --user -u capture-streamd` (`stopped after N frames, M dropped by the pacer`). M should be zero or a handful at the start; a large M means the card delivers frames in clumps;
+   - on the Linux box, the stop line in `journalctl --user -u capture-streamd` for every paced run (`stopped after N frames, M dropped by the pacer`). M is frames the server dropped itself. It should be zero or a handful at the start; a large M means the card delivers frames in clumps;
    - the pacer thread's CPU while a paced run is going: `top -H -p $(pgrep -f capture-streamd.py)` and note the busiest thread other than ffmpeg's.
 
-Decision rule: if pacing adds more than 3 ms of video delay on the real link and does not lower the incomplete count, set `pace = false` and reconsider the default. If it lowers incomplete frames and the added delay is 3 ms or less, leave it on.
+Decision rule: for each run work out the network loss. With pacing off it is incomplete plus missing. With pacing on it is incomplete plus missing minus M, because M is missing frames the server dropped before sending anything. (The probe counts from the first frame, so the first second of a paced run is in M; a long run makes that small.) If pacing adds more than 3 ms of video delay on the real link and does not lower the network loss, set `pace = false` and reconsider the default. If it lowers the network loss and the added delay is 3 ms or less, leave it on.
 
 - [ ] Item 1 done, figures written down
 

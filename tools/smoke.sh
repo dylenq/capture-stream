@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Start the demo server on loopback, receive with tools/probe.py for 5 s, and pass only if
 # complete video frames and audio packets arrived. Needs ffmpeg. Always stops what it started.
+# SMOKE_TOML_EXTRA appends one line to the demo server's config, for example SMOKE_TOML_EXTRA='pace = false'.
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -47,6 +48,7 @@ for s in socks:
 cat >"$tmp/smoke.toml" <<TOML
 listen = "127.0.0.1"
 control_port = $control_port
+${SMOKE_TOML_EXTRA:-}
 TOML
 
 "$py" "$root/server/capture-streamd.py" --demo --config "$tmp/smoke.toml" >"$tmp/server.log" 2>&1 &

@@ -62,8 +62,8 @@ def main():
     threading.Thread(target=control_reader, daemon=True).start()
     stop = time.monotonic() + a.seconds
 
-    frames = {}  # frame_id -> [count, received, bytes, capture_us, first_seen]
-    complete, video_bytes, video_delays = [], 0, []
+    frames = {}  # frame_id -> [count, received packets by index, capture_us, first packet's arrival (perf_counter)]
+    complete, video_bytes, video_delays, spreads = [], 0, [], []
     saved = False
     audio_seqs, audio_delays = [], []
 
@@ -92,10 +92,11 @@ def main():
         if magic != b"CV":
             continue
         video_bytes += len(data)
-        f = frames.setdefault(fid, [count, {}, cap])
+        f = frames.setdefault(fid, [count, {}, cap, time.perf_counter()])
         f[1][idx] = data[VIDEO_HEADER.size:]
         if len(f[1]) == count:
             complete.append(fid)
+            spreads.append((time.perf_counter() - f[3]) * 1000)
             video_delays.append((time.time(), cap))
             if a.save_frame and not saved:
                 with open(a.save_frame, "wb") as out:
@@ -118,6 +119,10 @@ def main():
         if d:
             print(f"{name} capture->receive delay: median {statistics.median(d):.1f} ms, "
                   f"p90 {d[int(len(d) * 0.9)]:.1f} ms")
+    if spreads:
+        spreads.sort()
+        print(f"video packet spread (first to last packet of a frame): median {statistics.median(spreads):.1f} ms, "
+              f"p90 {spreads[int(len(spreads) * 0.9)]:.1f} ms")
     print(f"audio: {len(audio_seqs)} packets ({len(audio_seqs) * 0.005:.1f} s of sound), {gaps} gaps")
     ok = bool(complete) and bool(audio_seqs)
     if not ok:

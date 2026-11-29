@@ -426,6 +426,14 @@ async def start_streamer(streamer):
         raise
 
 
+def queue_reply(writer, obj):
+    """Put a control message in the writer's buffer without waiting for the client."""
+    try:
+        writer.write(json.dumps(obj).encode() + b"\n")
+    except (OSError, RuntimeError):
+        pass  # the client went away; its handler cleans up
+
+
 async def send_quietly(writer, obj):
     """Send a control message that nobody may wait for: a stalled or gone client is skipped."""
     try:
@@ -503,8 +511,9 @@ class Server:
             return await self._stop_locked()
 
     async def start_session(self, writer, peer_ip, request):
-        """Replace any session with a new one and queue its ok reply. Returns None, or the error
-        text for the client."""
+        """Replace any session with a new one and queue the reply (ok, or a fatal error) while the
+        lock is held, so no later notice can overtake it and a shutdown that closes the connection
+        right after still delivers it. Returns None, or the error text."""
         return await asyncio.shield(self._spawn(self._start_transition(writer, peer_ip, request)))
 
     async def _start_transition(self, writer, peer_ip, request):
@@ -512,7 +521,7 @@ class Server:
         error = None
         async with self.lock:
             if self.closing:
-                return "server is shutting down"
+                return self._queue_refusal(writer, "server is shutting down")
             old = await self._stop_locked()
             self.next_gen += 1
             session = Session(self.next_gen, writer, request["mode"], request["mode_name"], peer_ip,
@@ -536,17 +545,20 @@ class Server:
                     session.supervisor = self._spawn(self._supervise(session))
                     # Queued before the lock is released, so a takeover's "stopped" can never overtake
                     # it. write() does not wait for the client; the caller drains afterwards.
-                    try:
-                        writer.write(json.dumps({"type": "ok", "mode": session.mode_name,
-                                                 "modes": list(self.config["modes"]),
-                                                 **session.mode}).encode() + b"\n")
-                    except (OSError, RuntimeError):
-                        pass  # the client went away; its handler stops the session
+                    queue_reply(writer, {"type": "ok", "mode": session.mode_name,
+                                         "modes": list(self.config["modes"]), **session.mode})
                     log.info("streaming %s %dx%d@%d to %s", session.mode_name, session.mode["width"],
                              session.mode["height"], session.mode["fps"], peer_ip)
+            if error is not None:
+                self._queue_refusal(writer, error)
         # A stalled client must never hold up a transition, so the notice goes out after the lock.
         if old is not None and old.owner is not writer:
             await send_quietly(old.owner, {"type": "stopped", "reason": "another client connected"})
+        return error
+
+    def _queue_refusal(self, writer, error):
+        """Queue the fatal reply for a start that did not happen; returns the error text."""
+        queue_reply(writer, {"type": "error", "message": error, "fatal": True})
         return error
 
     def _current(self, session):
@@ -672,11 +684,8 @@ class Server:
                 if request is None:
                     await send(writer, {"type": "error", "message": error, "modes": list(modes)})
                     continue
-                error = await self.start_session(writer, peer_ip, request)
-                if error is not None:
-                    await send(writer, {"type": "error", "message": error, "fatal": True})
-                else:
-                    await send(writer)  # the transition queued the ok
+                await self.start_session(writer, peer_ip, request)
+                await send(writer)  # the transition queued the reply: ok, or a fatal error
             elif kind == "bye":
                 return
 

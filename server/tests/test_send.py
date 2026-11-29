@@ -1,6 +1,7 @@
 """Control sends: bounded in time (CR-01) and serialised per writer (WR-03), against a fake writer
 whose drain() can be held, so nothing depends on kernel buffer sizes."""
 import asyncio
+import errno
 import json
 import unittest
 from unittest import mock
@@ -115,6 +116,26 @@ class SerialisedSendTest(ControlTest):
         reader.feed_eof()
         await asyncio.wait_for(handler, 2)
         self.assertIsNone(self.server.session)
+
+
+class ConnectionFailureTest(ControlTest):
+    async def test_os_error_from_a_send_ends_the_handler_quietly(self):
+        class Failing(FakeWriter):
+            async def drain(self):
+                raise OSError(errno.EHOSTUNREACH, "No route to host")
+
+        writer = Failing()
+        reader = feed(b'{"type": "hello"}\n')
+        await asyncio.wait_for(self.server.handle(reader, writer), 2)  # must not raise
+        self.assertIsNone(self.server.session)
+        self.assertEqual(len(self.factory.live()), 0)
+        self.assertTrue(writer.closed)
+
+    async def test_a_connection_with_no_peername_is_closed(self):
+        writer = FakeWriter(peer=None)
+        await asyncio.wait_for(self.server.handle(feed(), writer), 2)
+        self.assertTrue(writer.closed)
+        self.assertEqual(self.factory.made, [])
 
 
 if __name__ == "__main__":

@@ -612,13 +612,17 @@ class Server:
             w.close()
 
     async def handle(self, reader, writer):
-        peer_ip = writer.get_extra_info("peername")[0]
+        peer = writer.get_extra_info("peername")
+        if not peer:  # already reset when accepted
+            writer.close()
+            return
+        peer_ip = peer[0]
         log.info("client connected from %s", peer_ip)
         self.writers.add(writer)
         try:
             await self.serve_client(reader, writer, peer_ip)
-        except (ConnectionError, TimeoutError, asyncio.IncompleteReadError):
-            pass  # TimeoutError: a send to this client timed out, so it is dropped
+        except (OSError, asyncio.IncompleteReadError):
+            pass  # reset, timed out (including a send past SEND_TIMEOUT), unreachable: the client is dropped
         finally:
             await self.stop_session(owner=writer)
             self.writers.discard(writer)

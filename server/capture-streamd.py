@@ -51,7 +51,10 @@ STDERR_LINES = 10  # trailing ffmpeg stderr lines kept for the log
 MIN_SIZE, MAX_SIZE = 160, 4096  # custom and configured mode width/height limits
 MIN_FPS, MAX_FPS = 1, 240
 MIN_PACE_GAP = 0.001  # shortest wait between two datagram groups; a shorter one cannot be honoured
-PACE_SPIN = 0.0003  # sleep until this long before a group's deadline, then yield until it
+# How long before a group's deadline the pacer stops sleeping and yields instead. Kept short: with
+# groups at least MIN_PACE_GAP apart, waking a little late does not matter, and yielding for 0.3 ms
+# per group cost a tenth of a core at 1080p60.
+PACE_SPIN = 0.00005
 
 DEFAULT_CONFIG = {
     "listen": "0.0.0.0",
@@ -427,7 +430,7 @@ class Streamer:
                 self._frame_sent()
 
     def _wait_until(self, deadline):
-        """Wait for a group's time: one sleep to just short of it, then yield until it passes. Returns early
+        """Wait for a group's time: one sleep to it (less PACE_SPIN), then yield if it has not passed. Returns early
         when stop is set or a newer frame is waiting, so the rest of this frame then goes out at once."""
         if self.slot.pending or self.stopping.is_set():
             return

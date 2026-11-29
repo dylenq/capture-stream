@@ -8,7 +8,7 @@ A brownfield reliability milestone for a working low-delay streamer. Phases are 
 
 - [x] **Phase 1: Test and CI foundations** - Test scaffolds, golden header check and CI, with no behaviour change (completed 2026-11-29)
 - [x] **Phase 2: Server reliability** - Session start, stop, takeover and ffmpeg crash recovery become safe (completed 2026-11-29)
-- [ ] **Phase 3: Client reliability** - Race-free, bounded video pipeline with watchdog and auto-reconnect
+- [x] **Phase 3: Client reliability** - Race-free, bounded video pipeline with watchdog and auto-reconnect (completed 2026-11-29)
 - [ ] **Phase 4: Wi-Fi stream quality** - Paced video packets, fewer copies, and a lost-frame counter
 
 ## Phase Details
@@ -88,5 +88,5 @@ Phases 2 and 3 touch different languages and files (`server/` vs `client/`) and 
 |-------|----------------|--------|-----------|
 | 1. Test and CI foundations | 3/3 | Complete    | 2026-11-29 |
 | 2. Server reliability | 3/3 | Complete    | 2026-11-29 |
-| 3. Client reliability | 3/3 | In Progress | - |
+| 3. Client reliability | 3/3 | Complete    | 2026-11-29 |
 | 4. Wi-Fi stream quality | 0/0 | Not started | - |

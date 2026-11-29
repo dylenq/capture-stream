@@ -20,15 +20,15 @@ Requirements for this milestone. Each maps to one roadmap phase.
 
 ### Client reliability
 
-- [ ] **CLI-01**: Frame reassembly and decoder state are only ever touched on the video queue; connecting and disconnecting repeatedly produces no ThreadSanitizer report
-- [ ] **CLI-02**: Memory held for incomplete frames stays bounded however many packets are lost
-- [ ] **CLI-03**: Video resumes on its own when the server's frame counter restarts or wraps
-- [ ] **CLI-04**: User sees the session marked as lost within about 3 seconds of the server going silent, and the check keeps working while a menu is open or the window is being resized
-- [ ] **CLI-09**: A slow `pre_start` hook on the server (up to 15 seconds) does not make the client give up on connecting
-- [ ] **CLI-05**: User sees the stream resume on its own when the server comes back within 30 seconds, with the last frame and a "Reconnecting…" banner shown meanwhile
-- [ ] **CLI-06**: The app does not reconnect after the user disconnects or after another client takes over
-- [ ] **CLI-07**: A late callback from an old connection cannot end a newer session
-- [ ] **CLI-08**: When the GPU falls behind, upscaling is skipped for that frame instead of queueing it
+- [x] **CLI-01**: Frame reassembly and decoder state are only ever touched on the video queue; connecting and disconnecting repeatedly produces no ThreadSanitizer report
+- [x] **CLI-02**: Memory held for incomplete frames stays bounded however many packets are lost
+- [x] **CLI-03**: Video resumes on its own when the server's frame counter restarts or wraps
+- [x] **CLI-04**: User sees the session marked as lost within about 3 seconds of the server going silent, and the check keeps working while a menu is open or the window is being resized
+- [x] **CLI-09**: A slow `pre_start` hook on the server (up to 15 seconds) does not make the client give up on connecting
+- [x] **CLI-05**: User sees the stream resume on its own when the server comes back within 30 seconds, with the last frame and a "Reconnecting…" banner shown meanwhile
+- [x] **CLI-06**: The app does not reconnect after the user disconnects or after another client takes over
+- [x] **CLI-07**: A late callback from an old connection cannot end a newer session
+- [x] **CLI-08**: When the GPU falls behind, upscaling is skipped for that frame instead of queueing it
 
 ### Stream quality
 
@@ -91,15 +91,15 @@ Which phases cover which requirements. Filled in during roadmap creation (2026-1
 | SRV-06 | Phase 2 | Complete |
 | SRV-07 | Phase 2 | Complete |
 | SRV-08 | Phase 2 | Complete |
-| CLI-01 | Phase 3 | Pending |
-| CLI-02 | Phase 3 | Pending |
-| CLI-03 | Phase 3 | Pending |
-| CLI-04 | Phase 3 | Pending |
-| CLI-09 | Phase 3 | Pending |
-| CLI-05 | Phase 3 | Pending |
-| CLI-06 | Phase 3 | Pending |
-| CLI-07 | Phase 3 | Pending |
-| CLI-08 | Phase 3 | Pending |
+| CLI-01 | Phase 3 | Complete |
+| CLI-02 | Phase 3 | Complete |
+| CLI-03 | Phase 3 | Complete |
+| CLI-04 | Phase 3 | Complete |
+| CLI-09 | Phase 3 | Complete |
+| CLI-05 | Phase 3 | Complete |
+| CLI-06 | Phase 3 | Complete |
+| CLI-07 | Phase 3 | Complete |
+| CLI-08 | Phase 3 | Complete |
 | WIFI-01 | Phase 4 | Pending |
 | WIFI-02 | Phase 4 | Pending |
 | WIFI-03 | Phase 4 | Pending |

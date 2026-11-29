@@ -79,7 +79,7 @@ A brownfield reliability milestone for a working low-delay streamer. Phases are 
 **Plans**: TBD
 - [x] 04-01-PLAN.md
 - [x] 04-02-PLAN.md
-- [ ] 04-03-PLAN.md
+- [x] 04-03-PLAN.md
 
 ## Parallelisation
 
@@ -92,4 +92,4 @@ Phases 2 and 3 touch different languages and files (`server/` vs `client/`) and 
 | 1. Test and CI foundations | 3/3 | Complete    | 2026-11-29 |
 | 2. Server reliability | 3/3 | Complete    | 2026-11-29 |
 | 3. Client reliability | 3/3 | Complete    | 2026-11-29 |
-| 4. Wi-Fi stream quality | 2/3 | In Progress | - |
+| 4. Wi-Fi stream quality | 3/3 | In Progress | - |

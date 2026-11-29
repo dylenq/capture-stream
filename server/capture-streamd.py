@@ -9,6 +9,9 @@ Wire format (all integers big-endian):
   control  TCP, one JSON object per line, both directions
   video    UDP packets: "CV" ver flags frame_id:u32 index:u16 count:u16 capture_us:u64 + JPEG slice
   audio    UDP packets: "CA" ver flags seq:u32 capture_us:u64 + 5 ms of s16le 48 kHz stereo PCM
+The video capture_us is taken when the frame is read from ffmpeg, before pacing, so every delay figure the
+client and tools/probe.py report includes the time spent pacing (up to pace_fraction of a frame interval).
+The wire format itself is unchanged by pacing.
 
 Python 3.11+, standard library only. Needs ffmpeg with v4l2 and pulse input.
 """

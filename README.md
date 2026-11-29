@@ -142,6 +142,9 @@ Logs: `journalctl --user -u capture-streamd -f`
 | `audio_source` | `default` | PulseAudio/PipeWire source name |
 | `default_mode` | `720p60` | mode used if the app doesn't pick one |
 | `pre_start`, `post_stop` | empty | shell commands run before streaming starts / after it stops, e.g. to free the card from another program |
+| `pace` | `true` | spread each frame's UDP packets over part of the frame interval instead of sending them back to back (see Wi-Fi below) |
+| `pace_fraction` | `0.25` | part of the frame interval a frame is spread over: above 0, at most 0.9. It is also the most delay pacing adds |
+| `pace_burst` | `4` | smallest group size, 1 to 64 packets |
 | `[modes.NAME]` | `720p60`, `1080p30`, `1080p60` | `width`, `height`, `fps` offered to the app |
 
 ## Use your controller from the Mac (PS4)
@@ -165,6 +168,43 @@ The controller keeps working while the app isn't the front window, and game rumb
 colour reach your controller. The status line and the stats overlay show its state and round-trip time;
 on a home network it's typically about 5–7 ms. The app connects straight to the PS4 over WebRTC (TCP and
 UDP port 4264), using macOS's built-in WebKit, and doesn't go through the capture-stream server.
+
+### Wi-Fi
+
+A frame is dozens of UDP packets. Sent back to back they reach the access point as one burst, and Wi-Fi
+tends to drop packets from bursts; one missing packet loses the whole frame. With `pace = true` (the
+default) the server sends each frame's packets in small groups spread over a quarter of the frame interval
+instead. The price is delay: the last packet of a frame leaves up to `pace_fraction` of a frame interval
+later, about 4 ms at 60 fps. The capture time is stamped when the frame is read, so the delay figure in the
+app and in `tools/probe.py` now includes it. Pacing does not use a queue: if a newer frame arrives while an
+older one is still being sent, the rest of the old frame goes out at once and a frame that was never started
+is dropped.
+
+Groups are at least 1 ms apart. Raising `pace_fraction` gives more, smaller groups at the cost of more
+delay; `pace_burst` is only the smallest group size. Pacing runs on its own thread. On this project's
+loopback test (720p60 and 1080p60) it cost about 1 to 2 percent of one core, which is inside the
+measurement noise. `pace = false` removes it. To turn pacing off, set `pace = false` in
+`~/.config/capture-stream/config.toml` and run `systemctl --user restart capture-streamd`.
+
+The demo source writes about 20 frames in its first 100 ms. With pacing on the server drops most of them,
+so a handful of frames are lost in the first second; this is expected. The server's stop line
+(`stopped after N frames, M dropped by the pacer`) shows how many.
+
+In the stats overlay and in `--log-stats`, `dropped` counts frame numbers that were never shown, including
+frames the server's pacer dropped. `incomplete` is the part of that where some packets arrived but not all.
+It is only reported when the next frame completes, so it does not move during a total outage.
+
+To find out whether pacing helps on your link, run these from the Mac, from the same spot each time:
+
+1. With the default config, run `python3 tools/probe.py <server> --mode 1080p60 --seconds 60` and keep the
+   whole output.
+2. Set `pace = false`, restart the service, and run the same command again. Do the pair twice (on, off,
+   on, off), because Wi-Fi varies from minute to minute.
+3. Compare each pair: the `video:` complete and incomplete counts, the `capture->receive delay` median,
+   and the `video packet spread` line (about 4.2 ms with pacing on at 60 fps, under 1 ms off).
+4. If pacing adds more than 3 ms of delay and the incomplete count is not lower, set `pace = false`.
+5. Report the card's frame size: the `video:` Mbps divided by fps gives bytes per frame, and that divided
+   by 1380 gives packets per frame.
 
 ## Try it without a capture card
 
@@ -223,7 +263,7 @@ server has no authentication, so don't expose its ports to the internet.
 - **1080p60 runs below 60 fps or drops frames**: many USB 2.0 cards deliver ~57 fps at 1080p60, and it
   needs about twice the bandwidth of 1080p30. 720p60 is usually the smoothest true-60 mode.
 - **Dropped frames on Wi-Fi**: the stats overlay shows them. Move closer to the access point, use 5 GHz,
-  or pick a lower mode.
+  or pick a lower mode. See Wi-Fi under Server setup for `pace` and how to measure it.
 - **The picture never appears but stats show data arriving**: some cards' JPEGs aren't accepted by the
   hardware decoder; the app switches to software decoding automatically after a few frames.
 - **The display sleeps mid-game, or the cursor never goes away**: while streaming, the app keeps the
@@ -238,7 +278,8 @@ server has no authentication, so don't expose its ports to the internet.
   `hello` numbers (ports, width, height, fps) must be JSON integers, so a client that sends "1280" gets an
   error, and an `error` with `"fatal": true` means no stream is running.
 - **Video:** ffmpeg reads the card's JPEGs with `-c:v copy`. The server splits them into ≤1400-byte UDP
-  packets with a 20-byte header (frame id, packet index/count, capture time).
+  packets with a 20-byte header (frame id, packet index/count, capture time). With `pace = true` the
+  packets of a frame leave in groups spread over up to a quarter of a frame interval.
 - **Audio:** the same ffmpeg sends 48 kHz stereo 16-bit PCM in 5 ms UDP packets with a 16-byte header
   (sequence number, capture time).
 

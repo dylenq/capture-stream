@@ -7,7 +7,7 @@ Low-delay streaming from a USB HDMI capture card (Linux) to a native macOS app. 
 - Server, no capture card needed: `python3 server/capture-streamd.py --demo` (ffmpeg lavfi test pattern and tone; works on macOS)
 - Receive-side check: `python3 tools/probe.py 127.0.0.1 --mode 720p60`
 - Client build: `cd client && swift build`
-- Client checks: `cd client && swift build -c release && swift test && swift test --sanitize=thread`; end-to-end reconnect against the demo server: `bash client/scripts/e2e-reconnect.sh` after the release build (exit 77 means skipped)
+- Client checks: `cd client && swift build -c release && swift test && swift test --sanitize=thread`; end-to-end reconnect against the demo server: `bash client/scripts/e2e-reconnect.sh` after the release build. `client/scripts/e2e-reconnect.sh` and `delay-compare.sh` exit 77 when UDP 47101/47102 are held (the owner's app may hold them): that is a skip, not a failure. Pacing evidence on loopback: `python3 server/tests/pace_evidence.py`
 - Client app bundle: `cd client && ./make-app.sh` → `client/build/Capture Stream.app` (ad-hoc signed)
 - Client flags: `--connect <host> --mode <name> --show-stats --log-stats`
 - Server install on Linux: `cd server && ./install.sh` (systemd user unit)
@@ -16,11 +16,14 @@ Low-delay streaming from a USB HDMI capture card (Linux) to a native macOS app. 
 
 - Server: Python 3.11+, standard library only. Client: no third-party Swift packages, macOS 14+, swift-tools 5.10.
 - Wire format is version 1 and must stay compatible. Clients ignore control message types they do not know, so new server events are safe; changing a header is not.
-- Never add a queue to the video path. A frame is shown when complete or dropped; a late frame is dropped, not delayed.
+- Never add a queue to the video path. A frame is shown when complete or dropped; a late frame is dropped, not delayed. The one exception is the pacer's `FrameSlot`: one frame, newest wins, never two.
 
 ## Gotchas
 
-- The packet header layout is defined three times and nothing ties them together: `server/capture-streamd.py` (`VIDEO_HEADER`, `AUDIO_HEADER`), `client/Sources/CaptureStream/Protocol.swift`, `tools/probe.py`. Change all three.
+- Four things must change together: the header layouts in `server/capture-streamd.py` (`VIDEO_HEADER`, `AUDIO_HEADER`), `client/Sources/CaptureStream/Protocol.swift` and `tools/probe.py`, and the slice size (`VIDEO_PAYLOAD` in the server, `Wire.videoPayloadSize` in `Protocol.swift`, both 1380). Tests check the layouts against fixtures and the two sizes against each other.
+- Server pacing (`pace`, `pace_fraction`, `pace_burst`): the reader thread stamps `capture_us` and puts the frame in the slot and never sleeps; a separate pacer thread sends it in groups at least 1 ms apart. `Streamer._release` closes the slot before ending ffmpeg and joins the pacer before the socket closes. `pace_plan` is pure; the pacer is tested with the injected `Streamer.clock`, `pace_sleep` and `pace_yield`, never by real waiting.
+- Delay figures include pacing time (up to `pace_fraction` of a frame interval, about 4 ms at 60 fps) because `capture_us` is stamped when the frame is read.
+- `FrameAssembler` assembles each frame in one buffer and falls back to per-slice storage for a sender whose slices are not 1380 bytes.
 - The server answers `hello` only after the `pre_start` hook finishes (up to 15 s). Client timeouts must allow for that.
 - The server drops a client after 3 s without a ping (`PING_TIMEOUT`).
 - Client threading: `VideoPipeline.queue` owns reassembly, decode session, format, size and failure flags. The video UDP receiver's read source runs on that queue, `reset` is callable from any thread and runs on it, and renderer `enqueue` and `flush` are only called on it, so the Metal completion hops back with `queue.async` and checks the generation and a sequence number. `StreamClient` is on the main actor.

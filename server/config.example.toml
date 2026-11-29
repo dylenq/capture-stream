@@ -23,6 +23,18 @@ default_mode = "720p60"
 pre_start = ""
 post_stop = ""
 
+# Pacing. A frame is many UDP packets; sent back to back they arrive as one burst, which Wi-Fi tends to
+# drop from. With pace = true the packets of a frame are sent in small groups spread over part of the
+# frame interval instead. The cost is delay: the last packet of a frame leaves up to pace_fraction of a
+# frame interval later (about 4 ms at 60 fps), and the delay shown in the app includes it.
+# pace = false sends each frame back to back, as before.
+pace = true
+# Part of the frame interval a frame is spread over: above 0, at most 0.9. This is also the most delay added.
+pace_fraction = 0.25
+# Smallest group size, 1 to 64 packets. Groups are never closer than 1 ms, so a larger pace_fraction gives
+# more, smaller groups; when the gap would be under 1 ms the groups grow instead.
+pace_burst = 4
+
 # Capture modes offered to the client. Modes listed here are added to the built-in 720p60,
 # 1080p30 and 1080p60; a mode with the same name replaces that built-in.
 # The card must support MJPEG at these sizes/rates

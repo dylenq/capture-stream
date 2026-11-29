@@ -79,15 +79,42 @@ Deferred. Tracked but not in this roadmap.
 
 ## Traceability
 
-Which phases cover which requirements. Filled in during roadmap creation.
+Which phases cover which requirements. Filled in during roadmap creation (2026-11-29).
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
+| SRV-01 | Phase 2 | Pending |
+| SRV-02 | Phase 2 | Pending |
+| SRV-03 | Phase 2 | Pending |
+| SRV-04 | Phase 2 | Pending |
+| SRV-05 | Phase 2 | Pending |
+| SRV-06 | Phase 2 | Pending |
+| SRV-07 | Phase 2 | Pending |
+| SRV-08 | Phase 2 | Pending |
+| CLI-01 | Phase 3 | Pending |
+| CLI-02 | Phase 3 | Pending |
+| CLI-03 | Phase 3 | Pending |
+| CLI-04 | Phase 3 | Pending |
+| CLI-09 | Phase 3 | Pending |
+| CLI-05 | Phase 3 | Pending |
+| CLI-06 | Phase 3 | Pending |
+| CLI-07 | Phase 3 | Pending |
+| CLI-08 | Phase 3 | Pending |
+| WIFI-01 | Phase 4 | Pending |
+| WIFI-02 | Phase 4 | Pending |
+| WIFI-03 | Phase 4 | Pending |
+| WIFI-04 | Phase 4 | Pending |
+| WIFI-05 | Phase 4 | Pending |
+| TEST-01 | Phase 1 | Pending |
+| TEST-02 | Phase 2 | Pending |
+| TEST-03 | Phase 1 | Pending |
+| TEST-04 | Phase 1 | Pending |
+| TEST-05 | Phase 1 | Pending |
 
 **Coverage:**
 - v1 requirements: 27 total
-- Mapped to phases: 0
-- Unmapped: 27 ⚠️
+- Mapped to phases: 27
+- Unmapped: 0
 
 ---
 *Requirements defined: 2026-11-29*

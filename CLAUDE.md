@@ -1,0 +1,32 @@
+# capture-stream
+
+Low-delay streaming from a USB HDMI capture card (Linux) to a native macOS app. Planning state lives in `.planning/` (GSD); the codebase map is `.planning/codebase/`.
+
+## Commands
+
+- Server, no capture card needed: `python3 server/capture-streamd.py --demo` (ffmpeg lavfi test pattern and tone; works on macOS)
+- Receive-side check: `python3 tools/probe.py 127.0.0.1 --mode 720p60`
+- Client build: `cd client && swift build`
+- Client app bundle: `cd client && ./make-app.sh` → `client/build/Capture Stream.app` (ad-hoc signed)
+- Client flags: `--connect <host> --mode <name> --show-stats --log-stats`
+- Server install on Linux: `cd server && ./install.sh` (systemd user unit)
+
+## Constraints
+
+- Server: Python 3.11+, standard library only. Client: no third-party Swift packages, macOS 14+, swift-tools 5.10.
+- Wire format is version 1 and must stay compatible. Clients ignore control message types they do not know, so new server events are safe; changing a header is not.
+- Never add a queue to the video path. A frame is shown when complete or dropped; a late frame is dropped, not delayed.
+
+## Gotchas
+
+- The packet header layout is defined three times and nothing ties them together: `server/capture-streamd.py` (`VIDEO_HEADER`, `AUDIO_HEADER`), `client/Sources/CaptureStream/Protocol.swift`, `tools/probe.py`. Change all three.
+- The server answers `hello` only after the `pre_start` hook finishes (up to 15 s). Client timeouts must allow for that.
+- The server drops a client after 3 s without a ping (`PING_TIMEOUT`).
+- Client threading: `VideoPipeline.handle` runs on the video receive queue, `StreamClient` on the main actor. Reassembly and decoder state belong to the video queue only.
+- `VTDecompressionSessionDecodeFrame` is called without the async flag, so its callback runs on the calling (video) queue.
+- Real capture-card and Wi-Fi behaviour can only be checked on the owner's Linux box; `--demo` on a Mac covers everything else.
+- CI runners: `macos-14` was retired on 2026-11-02. Pin `macos-15` and `ubuntu-24.04`.
+
+## Git
+
+- Work on a branch, not `main`. Commit as `dylenq`; no Claude attribution in commits or PRs.

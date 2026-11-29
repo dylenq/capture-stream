@@ -57,4 +57,53 @@ final class StreamStatsTests: XCTestCase {
         stats.reset(now: t0.addingTimeInterval(2))
         XCTAssertEqual(stats.framesShownTotal, 0)
     }
+
+    func testIncompleteCountersSeparateFromDroppedAndClearedOnReset() {
+        let stats = StreamStats()
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        stats.reset(now: t0)
+        stats.addIncompleteFrames(2)
+        stats.addIncompleteFrames(0)
+        stats.addIncompleteFrames(-4)
+        let first = stats.snapshot(now: t0.addingTimeInterval(1))
+        XCTAssertEqual(first.incompleteLastSecond, 2)
+        XCTAssertEqual(first.incompleteTotal, 2)
+        XCTAssertEqual(first.droppedTotal, 0)
+        let second = stats.snapshot(now: t0.addingTimeInterval(2))
+        XCTAssertEqual(second.incompleteLastSecond, 0)
+        XCTAssertEqual(second.incompleteTotal, 2)
+        stats.reset(now: t0.addingTimeInterval(3))
+        XCTAssertEqual(stats.snapshot(now: t0.addingTimeInterval(4)).incompleteTotal, 0)
+    }
+
+    private static var sample: StreamStats.Snapshot {
+        var s = StreamStats.Snapshot()
+        s.fps = 59.9; s.mbps = 44.5
+        s.droppedLastSecond = 3; s.droppedTotal = 120
+        s.incompleteLastSecond = 2; s.incompleteTotal = 80
+        s.videoDelayMs = 5; s.audioGaps = 1
+        return s
+    }
+
+    func testLossTextAndLogLineFormat() {
+        XCTAssertEqual(Self.sample.lossText, "dropped 3/s, 120 total \u{00B7} incomplete 2/s, 80 total")
+        XCTAssertEqual(Self.sample.logLine,
+                       "fps 59.9  mbps 44.5  dropped 3 (120 total)  incomplete 2 (80 total)  video 5ms  audio -  gaps 1  skips 0")
+    }
+
+    /// delay-compare.sh takes ` video NNms`, e2e-reconnect.sh takes fields 1 and 2 (`fps`, a number above 0).
+    func testLogLineKeepsTheFieldsTheScriptsParse() throws {
+        let line = Self.sample.logLine
+        let regex = try NSRegularExpression(pattern: ".* video (-?[0-9]+)ms.*")
+        let m = try XCTUnwrap(regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)))
+        XCTAssertEqual((line as NSString).substring(with: m.range(at: 1)), "5")
+        let fields = line.split(separator: " ", omittingEmptySubsequences: true)
+        XCTAssertEqual(fields[0], "fps")
+        XCTAssertGreaterThan(Double(fields[1]) ?? 0, 0)
+        let d = try XCTUnwrap(line.range(of: "dropped")).lowerBound
+        let i = try XCTUnwrap(line.range(of: "incomplete")).lowerBound
+        let v = try XCTUnwrap(line.range(of: "video")).lowerBound
+        XCTAssertLessThan(d, i)
+        XCTAssertLessThan(i, v)
+    }
 }

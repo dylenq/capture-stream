@@ -122,6 +122,9 @@ final class VideoPipeline {
         stats.addVideoBytes(packet.payload.count + Wire.videoHeaderSize)
         guard let done = assembler.add(packet) else { return }
         stats.addDroppedFrames(done.skipped)
+        // Only reported when a later frame completes (the assembler accumulates it), so it does not move
+        // during a total outage.
+        stats.addIncompleteFrames(done.incomplete)
         if let frameHook { frameHook(done); return }
         decodeAndShow(done.jpeg, captureMicros: done.captureMicros)
     }

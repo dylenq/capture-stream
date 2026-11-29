@@ -31,6 +31,28 @@ final class VideoPipelineTests: XCTestCase {
         XCTAssertGreaterThan(completed.withLock { $0 }, 0)
     }
 
+    /// A frame left incomplete reaches the stats and the log line, apart from the dropped count.
+    func testIncompleteFrameReachesStatsAndLogLine() {
+        let stats = StreamStats()
+        let pipeline = VideoPipeline(stats: stats, frameHook: { _ in })
+        let payload = [UInt8](repeating: 7, count: 8)
+        pipeline.queue.sync {
+            payload.withUnsafeBytes { raw in
+                func send(_ id: UInt32, _ index: Int, _ count: Int) {
+                    pipeline.handle(Wire.VideoPacket(frameID: id, index: index, count: count,
+                                                     captureMicros: 1, payload: raw))
+                }
+                send(1, 0, 1)
+                send(2, 0, 2)   // second slice never arrives
+                send(3, 0, 1)
+            }
+        }
+        let snap = stats.snapshot()
+        XCTAssertEqual(snap.incompleteTotal, 1)
+        XCTAssertEqual(snap.droppedTotal, 1)
+        XCTAssertTrue(snap.logLine.contains("incomplete 1 (1 total)"), snap.logLine)
+    }
+
     /// Real hardware decode, through the box the VideoToolbox handler fills. Needs a decoder, which a
     /// virtual machine may not have (assumption A3), so it skips when a session cannot be created.
     func testRealDecodeReachesDisplay() throws {

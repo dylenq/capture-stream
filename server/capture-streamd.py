@@ -50,6 +50,8 @@ RESTART_WINDOW = 60.0
 STDERR_LINES = 10  # trailing ffmpeg stderr lines kept for the log
 MIN_SIZE, MAX_SIZE = 160, 4096  # custom and configured mode width/height limits
 MIN_FPS, MAX_FPS = 1, 240
+MIN_PACE_GAP = 0.001  # shortest wait between two datagram groups; a shorter one cannot be honoured
+PACE_SPIN = 0.0003  # sleep until this long before a group's deadline, then yield until it
 
 DEFAULT_CONFIG = {
     "listen": "0.0.0.0",
@@ -58,6 +60,9 @@ DEFAULT_CONFIG = {
     "video_device": "/dev/video0",
     "audio_source": "default",
     "default_mode": "720p60",
+    "pace": True,
+    "pace_fraction": 0.25,
+    "pace_burst": 4,
     "pre_start": "",
     "post_stop": "",
     "modes": {
@@ -107,6 +112,14 @@ def validate_config(config):
     default = config.get("default_mode")
     if type(default) is not str or default not in modes:
         raise ConfigError(f"default_mode {default!r} is not a defined mode")
+    if type(config.get("pace")) is not bool:
+        raise ConfigError("pace must be true or false")
+    fraction = config.get("pace_fraction")
+    if type(fraction) not in (int, float) or not 0 < fraction <= 0.9:  # nan fails both comparisons
+        raise ConfigError("pace_fraction must be a number above 0 and at most 0.9")
+    burst = config.get("pace_burst")
+    if not is_int(burst) or not 1 <= burst <= 64:
+        raise ConfigError("pace_burst must be a whole number from 1 to 64")
 
 
 def load_config(path):
@@ -155,6 +168,74 @@ def now_us():
     return int(time.time() * 1_000_000)
 
 
+def pace_plan(count, frame_interval, fraction, burst):
+    """When to send each datagram of one frame: a list of (first_index, last_index_exclusive, offset_seconds).
+
+    Datagrams go out in groups of `burst`; group k starts k * gap after the first and the last group
+    starts exactly fraction * frame_interval after it. A frame of `burst` datagrams or fewer is one
+    group at offset 0. Groups are never closer than MIN_PACE_GAP: when that would happen they get
+    bigger (fewer, evenly spaced) instead of the gaps getting shorter."""
+    if count <= 0:
+        return []
+    spread = fraction * frame_interval
+    size = burst
+    groups = -(-count // size)
+    if groups > 1 and spread / (groups - 1) < MIN_PACE_GAP * (1 - 1e-9):
+        most = int(spread / MIN_PACE_GAP * (1 + 1e-9)) + 1  # most groups whose gaps all reach the minimum
+        size = -(-count // max(most, 1))
+        groups = -(-count // size)
+    if groups == 1:
+        return [(0, count, 0.0)]
+    gap = spread / (groups - 1)
+    return [(k * size, min((k + 1) * size, count), k * gap) for k in range(groups)]
+
+
+class FrameSlot:
+    """Room for one frame waiting for the pacer. The newest wins: a frame still waiting when the next
+    one arrives is dropped whole and counted, so nothing is ever queued behind a frame. `wake` is set by
+    put and close; the pacer sleeps on it, so a new frame or a stop ends a wait between groups."""
+
+    def __init__(self):
+        self._cond = threading.Condition()
+        self._item = None
+        self._closed = False
+        self.dropped = 0
+        self.wake = threading.Event()
+
+    @property
+    def pending(self):
+        """True while a frame waits. A plain read: the pacer polls it between groups, so it takes no lock."""
+        return self._item is not None
+
+    def put(self, item):
+        with self._cond:
+            if self._closed:
+                return
+            if self._item is not None:
+                self.dropped += 1
+            self._item = item
+            self._cond.notify()
+        self.wake.set()
+
+    def take(self):
+        """Block for the waiting frame; None once closed."""
+        with self._cond:
+            while self._item is None and not self._closed:
+                self._cond.wait()
+            if self._closed:
+                return None
+            item, self._item = self._item, None
+            self.wake.clear()
+            return item
+
+    def close(self):
+        with self._cond:
+            self._closed = True
+            self._item = None
+            self._cond.notify_all()
+        self.wake.set()
+
+
 class Counters:
     """Packet numbering shared by successive Streamers of one session, so a restart keeps counting."""
 
@@ -189,6 +270,13 @@ class Streamer:
         self.buffer_peak = 0
         self._stderr_thread = None
         self._warned = set()  # one warning per stream and kind
+        self.pace = config.get("pace", DEFAULT_CONFIG["pace"])
+        self.slot = FrameSlot()
+        # Test seams for the pacer: a clock, a wait that a new frame or a stop interrupts, and a yield.
+        # The yield must release the GIL, or the reader thread starves behind the pacer's spin.
+        self.clock = time.perf_counter
+        self.pace_sleep = self.slot.wake.wait
+        self.pace_yield = lambda: time.sleep(0)
 
     def _warn_once(self, kind, message, *args):
         if kind not in self._warned:
@@ -245,6 +333,10 @@ class Streamer:
                 self.threads.append(t)
                 if target == self._stderr_loop:
                     self._stderr_thread = t
+            if self.pace:
+                t = threading.Thread(target=self._pace_loop, daemon=True)
+                t.start()
+                self.threads.append(t)
         except BaseException:
             for fd in (audio_r, audio_w):
                 if fd is not None:
@@ -281,8 +373,9 @@ class Streamer:
 
     def _release(self):
         # Order matters: the readers close their own descriptors when ffmpeg dies; the socket
-        # goes last so no sender thread is still in sendto when it closes.
+        # goes last so no sender thread is still in sendmsg when it closes.
         self.stopping.set()
+        self.slot.close()  # wake the pacer now: it must not send while ffmpeg is being ended
         self._terminate()
         for t in self.threads:
             t.join(timeout=2)
@@ -290,7 +383,10 @@ class Streamer:
 
     def stop(self):
         self._release()
-        log.info("stopped after %d frames", self.frames_sent)
+        if self.pace:
+            log.info("stopped after %d frames, %d dropped by the pacer", self.frames_sent, self.slot.dropped)
+        else:
+            log.info("stopped after %d frames", self.frames_sent)
 
     def alive(self):
         return self.proc is not None and self.proc.poll() is None
@@ -305,19 +401,71 @@ class Streamer:
     def last_stderr(self):
         return self.stderr_tail[-1] if self.stderr_tail else ""
 
-    def _send_frame(self, frame_id, frame):
-        captured = now_us()
-        count = (len(frame) + VIDEO_PAYLOAD - 1) // VIDEO_PAYLOAD
-        for index in range(count):
-            payload = frame[index * VIDEO_PAYLOAD:(index + 1) * VIDEO_PAYLOAD]
+    def _send_datagrams(self, frame_id, view, captured, count, first, last):
+        """Send datagrams first..last-1 of one frame; False after a send error (the rest is abandoned)."""
+        for index in range(first, last):
             header = VIDEO_HEADER.pack(b"CV", PROTOCOL_VERSION, 0, frame_id, index, count, captured)
             try:
-                self.sock.sendto(header + payload, self.video_addr)
+                self.sock.sendmsg([header, view[index * VIDEO_PAYLOAD:(index + 1) * VIDEO_PAYLOAD]], (),
+                                  0, self.video_addr)
             except Exception as e:
                 self._warn_once("video send", "video send failed: %s", e)
-                return
+                return False
+        return True
+
+    def _frame_sent(self):
         self.frames_sent += 1
         self.last_frame_time = time.monotonic()
+
+    def _send_frame(self, frame_id, frame, captured=None):
+        """Send one whole frame back to back (the unpaced path)."""
+        if captured is None:
+            captured = now_us()
+        count = (len(frame) + VIDEO_PAYLOAD - 1) // VIDEO_PAYLOAD
+        with memoryview(frame) as view:
+            if self._send_datagrams(frame_id, view, captured, count, 0, count):
+                self._frame_sent()
+
+    def _wait_until(self, deadline):
+        """Wait for a group's time: one sleep to just short of it, then yield until it passes. Returns early
+        when stop is set or a newer frame is waiting, so the rest of this frame then goes out at once."""
+        if self.slot.pending or self.stopping.is_set():
+            return
+        remaining = deadline - self.clock()
+        if remaining > PACE_SPIN:
+            self.pace_sleep(remaining - PACE_SPIN)  # once only: a sleep that cannot advance a clock cannot loop
+        while self.clock() < deadline:
+            if self.slot.pending or self.stopping.is_set():
+                return
+            self.pace_yield()
+
+    def _pace_loop(self):
+        """The only video sender when pacing is on. Never queues: it takes the one waiting frame, and a
+        frame that is late is finished without gaps (a newer frame waiting) or was dropped whole by the slot."""
+        interval = 1.0 / self.mode["fps"]
+        fraction = self.config.get("pace_fraction", DEFAULT_CONFIG["pace_fraction"])
+        burst = self.config.get("pace_burst", DEFAULT_CONFIG["pace_burst"])
+        try:
+            while not self.stopping.is_set():
+                item = self.slot.take()
+                if item is None:
+                    break
+                frame_id, captured, frame = item
+                count = (len(frame) + VIDEO_PAYLOAD - 1) // VIDEO_PAYLOAD
+                start = self.clock()
+                sent = True
+                with memoryview(frame) as view:  # held until the frame's last datagram is out
+                    for first, last, offset in pace_plan(count, interval, fraction, burst):
+                        if offset:
+                            self._wait_until(start + offset)
+                        if self.stopping.is_set() or not self._send_datagrams(
+                                frame_id, view, captured, count, first, last):
+                            sent = False
+                            break
+                if sent:
+                    self._frame_sent()
+        except Exception as e:
+            log.warning("video pacer failed: %s", e)
 
     def _video_loop(self, stream):
         # ffmpeg writes the card's JPEGs back to back. A frame ends at its EOI marker, which
@@ -333,7 +481,10 @@ class Streamer:
                 self.buffer_peak = max(self.buffer_peak, len(buf))
                 for frame in split_frames(buf):
                     self.counters.frame_id = (self.counters.frame_id + 1) & 0xFFFFFFFF
-                    self._send_frame(self.counters.frame_id, frame)
+                    if self.pace:
+                        self.slot.put((self.counters.frame_id, now_us(), frame))
+                    else:
+                        self._send_frame(self.counters.frame_id, frame)
                 if len(buf) > MAX_FRAME_BUFFER:
                     buf.clear()
                     self._warn_once("overflow", "no JPEG frame boundary in %d bytes; discarding",

@@ -12,7 +12,7 @@ MODE = srv.DEFAULT_CONFIG["modes"]["720p60"]
 
 
 def make(counters=None):
-    s = srv.Streamer(srv.DEFAULT_CONFIG, MODE, "127.0.0.1", 47101, 47102, counters)
+    s = srv.Streamer(dict(srv.DEFAULT_CONFIG, pace=False), MODE, "127.0.0.1", 47101, 47102, counters)
     return s
 
 
@@ -25,6 +25,11 @@ class Recorder:
         if self.errors:
             raise self.errors.pop(0)
         self.sent.append(data)
+
+    def sendmsg(self, buffers, ancdata, flags, addr):
+        if self.errors:
+            raise self.errors.pop(0)
+        self.sent.append(b"".join(bytes(b) for b in buffers))
 
 
 class LoopCase(StrictTestCase):

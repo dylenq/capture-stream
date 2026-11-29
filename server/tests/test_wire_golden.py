@@ -40,6 +40,12 @@ class GoldenFixtureTest(StrictTestCase):
         self.assertEqual(probe.AUDIO_HEADER.size, 16)
 
 
+class PayloadSizeTest(StrictTestCase):
+    def test_video_payload_is_1380(self):
+        # The client's Wire.videoPayloadSize must say the same; the Swift side asserts its own literal.
+        self.assertEqual(srv.VIDEO_PAYLOAD, 1380)
+
+
 class SendFrameCallSiteTest(StrictTestCase):
     """Ties the real pack() call in Streamer._send_frame (argument order) to the layout."""
 
@@ -50,8 +56,8 @@ class SendFrameCallSiteTest(StrictTestCase):
         sent = []
 
         class Recorder:
-            def sendto(self, data, addr):
-                sent.append((data, addr))
+            def sendmsg(self, buffers, ancdata, flags, addr):
+                sent.append((b"".join(bytes(b) for b in buffers), addr))
 
         real_sock = streamer.sock
         streamer.sock = Recorder()

@@ -331,6 +331,43 @@ class FrameSlotTest(StrictTestCase):
         slot.close()
         self.assertTrue(slot.wake.is_set())
 
+    def test_wake_is_set_and_cleared_only_while_the_lock_is_held(self):
+        # A set after the lock is released can land after the pacer's take has cleared the flag, leaving a
+        # wake with no frame waiting. Record whether the slot's lock was held at every set and clear.
+        slot = srv.FrameSlot()
+        held = []
+
+        class Recording(threading.Event):
+            def set(self):
+                held.append(("set", slot._cond._is_owned()))
+                super().set()
+
+            def clear(self):
+                held.append(("clear", slot._cond._is_owned()))
+                super().clear()
+
+        slot.wake = Recording()
+        slot.put("a")
+        slot.take()
+        slot.put("b")
+        slot.clear_stale_wake()
+        slot.close()
+        self.assertEqual([name for name, _ in held], ["set", "clear", "set", "set"])
+        self.assertTrue(all(owned for _, owned in held), held)
+
+    def test_clear_stale_wake_clears_only_a_wake_with_nothing_waiting(self):
+        slot = srv.FrameSlot()
+        self.assertFalse(slot.clear_stale_wake())  # not set
+        slot.wake.set()
+        self.assertTrue(slot.clear_stale_wake())  # set with nothing waiting: stale
+        self.assertFalse(slot.wake.is_set())
+        slot.put("a")
+        self.assertFalse(slot.clear_stale_wake())  # a frame is waiting: the wake is owed
+        self.assertTrue(slot.wake.is_set())
+        slot.close()
+        self.assertFalse(slot.clear_stale_wake())  # closed: the wake is a stop
+        self.assertTrue(slot.wake.is_set())
+
     def test_put_ends_a_wait_on_wake(self):
         slot = srv.FrameSlot()
         out = []
@@ -448,6 +485,34 @@ class PacerLoopTest(PacerCaseWithFrames):
         ids = [srv.VIDEO_HEADER.unpack_from(d[1])[3] for d in rec.sent if d]
         self.assertEqual(ids, [5, 5] + [6] * 40)
         self.assertEqual(s.frames_sent, 1)
+
+    def test_a_stale_wake_does_not_turn_the_wait_into_a_spin_and_the_frame_is_still_paced(self):
+        s, fake, rec = self.pacer(40)
+        frame = jpeg(55000)  # 40 datagrams, five groups of 8 at 0, 1.04, 2.08, 3.12, 4.17 ms
+        slept = []
+
+        def sleep(seconds):
+            # What Event.wait does on the fake clock: a set flag returns at once, time not moved.
+            if s.slot.wake.is_set():
+                return True
+            slept.append(seconds)
+            fake.now += seconds
+            return False
+
+        s.pace_sleep = sleep
+        # The pacer has taken the frame (take cleared the flag); a late set now leaves it set with nothing waiting.
+        rec.before = lambda n: s.slot.wake.set() if n == 1 else None
+        self.put(s, 1, frame)
+        s._pace_loop()
+        self.assertEqual(len(rec.sent), 40)
+        spread = 0.25 / 60
+        for g in range(1, 5):  # every group waited for its own time, none went out early
+            at = rec.sent[g * 8][0] - 1000.0
+            self.assertGreaterEqual(at, g * spread / 4)
+            self.assertLess(at, g * spread / 4 + 11e-6)
+        self.assertEqual(len(slept), 4)  # the stale wake cost no sleep, and each group still slept
+        self.assertLessEqual(fake.yields, 4 * 6)  # only the last PACE_SPIN of each wait is yielded
+        self.assertGreater(slept[0], 0.0009)  # the first group's wait was the sleep, not a 1 ms spin
 
     def test_a_frame_of_one_datagram_needs_no_wait(self):
         s, fake, rec = self.pacer(1)

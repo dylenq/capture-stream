@@ -221,7 +221,7 @@ class FrameSlot:
                 self.dropped += 1
             self._item = item
             self._cond.notify()
-        self.wake.set()
+            self.wake.set()  # under the lock, so take's clear can never land between the store and this set
 
     def take(self):
         """Block for the waiting frame; None once closed."""
@@ -234,12 +234,21 @@ class FrameSlot:
             self.wake.clear()
             return item
 
+    def clear_stale_wake(self):
+        """Clear `wake` if it is set with no frame waiting and the slot open: a wake nobody is owed. True if
+        it was stale. A put or a close racing this call leaves the flag set, because both set it under the lock."""
+        with self._cond:
+            if self._item is None and not self._closed and self.wake.is_set():
+                self.wake.clear()
+                return True
+            return False
+
     def close(self):
         with self._cond:
             self._closed = True
             self._item = None
             self._cond.notify_all()
-        self.wake.set()
+            self.wake.set()
 
 
 class Counters:
@@ -434,12 +443,18 @@ class Streamer:
 
     def _wait_until(self, deadline):
         """Wait for a group's time: one sleep to it (less PACE_SPIN), then yield if it has not passed. Returns early
-        when stop is set or a newer frame is waiting, so the rest of this frame then goes out at once."""
-        if self.slot.pending or self.stopping.is_set():
-            return
-        remaining = deadline - self.clock()
-        if remaining > PACE_SPIN:
-            self.pace_sleep(remaining - PACE_SPIN)  # once only: a sleep that cannot advance a clock cannot loop
+        when stop is set or a newer frame is waiting, so the rest of this frame then goes out at once. A wake with
+        no newer frame and no stop is stale: it is cleared and the sleep resumes, once, so a stale flag cannot
+        turn the wait into a spin."""
+        for _ in range(2):  # a stale wake can occur once per wait; a sleep that cannot advance a clock cannot loop
+            if self.slot.pending or self.stopping.is_set():
+                return
+            remaining = deadline - self.clock()
+            if remaining <= PACE_SPIN:
+                break
+            self.pace_sleep(remaining - PACE_SPIN)
+            if not self.slot.clear_stale_wake():
+                break
         while self.clock() < deadline:
             if self.slot.pending or self.stopping.is_set():
                 return

@@ -1,6 +1,7 @@
 """The per-session ffmpeg supervisor against a fake streamer: restart, give up, takeover race."""
 import asyncio
 import unittest
+from unittest import mock
 
 from control_harness import ControlTest, srv
 
@@ -152,6 +153,29 @@ class SupervisorFailureTest(ControlTest):
         self.assertIsNotNone(self.server.session)  # cancelling is not the give-up path
         self.assertEqual(self.hooks, ["pre_start"])
         await c.close()
+
+    async def test_each_streamer_is_stopped_exactly_once_on_give_up(self):
+        c = await self.hello_ok()
+        for _ in range(3):
+            self.factory.made[-1].crash()
+            await c.recv()
+            await self.eventually(lambda n=len(self.factory.made): len(self.factory.made) > n or
+                                  self.factory.made[-1].alive(), "restart")
+        self.factory.made[-1].crash()
+        self.assertTrue((await c.recv())["fatal"])
+        await self.eventually(lambda: self.server.session is None, "give up")
+        self.assertEqual([s.stop_calls for s in self.factory.made], [1, 1, 1, 1])
+
+    async def test_restart_history_keeps_only_the_window(self):
+        c = await self.hello_ok()
+        session = self.server.session
+        with mock.patch.object(srv, "RESTART_WINDOW", 0.05):
+            for n in range(3):
+                self.factory.made[-1].crash()
+                await c.recv()
+                await self.eventually(lambda n=n: len(self.factory.made) == n + 2, "restart")
+                await asyncio.sleep(0.08)
+        self.assertEqual(len(session.restarts), 1)  # older entries were dropped as new ones were added
 
 
 if __name__ == "__main__":

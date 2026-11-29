@@ -559,10 +559,12 @@ class Server:
                 reason = streamer.last_stderr()
                 now = time.monotonic()
                 delay = restart_delay(session.restarts, now)
-                await asyncio.to_thread(streamer.stop)  # frees the card, threads and socket during the backoff
                 if delay is None:
-                    return await self._give_up(session, with_reason("ffmpeg exited", reason))
-                session.restarts.append(time.monotonic())
+                    return await self._give_up(session, with_reason("ffmpeg exited", reason))  # stops it
+                await asyncio.to_thread(streamer.stop)  # frees the card, threads and socket during the backoff
+                session.streamer = None  # stopped: nothing may stop it again
+                session.restarts = [t for t in session.restarts if now - t < RESTART_WINDOW]
+                session.restarts.append(now)
                 log.warning("ffmpeg exited for %s (%s); restart %d", session.ip, reason or "no message",
                             len(session.restarts))
             await send_quietly(session.owner,

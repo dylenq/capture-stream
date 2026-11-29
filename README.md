@@ -188,8 +188,8 @@ prints it). To check on the Linux box, run `top -H -p <server pid>` while stream
 thread other than ffmpeg's, or compare the server's CPU with `pace = false`. To turn pacing off, set `pace = false` in
 `~/.config/capture-stream/config.toml` and run `systemctl --user restart capture-streamd`.
 
-The demo source writes about 20 frames in its first 100 ms. With pacing on the server drops most of them,
-so a handful of frames are lost in the first second; this is expected. The server's stop line
+The demo source writes 20 to 27 frames in its first 100 ms. With pacing on the server drops most of them,
+so on loopback 15 to 21 frames are missing in the first second; this is expected. The server's stop line
 (`stopped after N frames, M dropped by the pacer`) shows how many.
 
 In the stats overlay and in `--log-stats`, `dropped` counts frame numbers that were never shown, including

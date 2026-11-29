@@ -100,21 +100,31 @@ class HelloTest(ControlTest):
 
 
 class HostileInputTest(ControlTest):
+    NOT_AN_OBJECT = {"type": "error", "message": 'expected a JSON object with a "type"'}
+
     async def assert_ponged(self, client):
         await client.send({"type": "ping", "t": 1})
         self.assertEqual((await client.recv())["type"], "pong")
 
-    async def test_junk_lines_are_ignored(self):
+    async def test_lines_that_are_not_typed_objects_get_an_error_and_the_connection_lives(self):
         c = await self.connect()
-        for line in (b"[1]\n", b"123\n", b"\xff\xfe\x80 not utf-8\n", b'{"x": 1}\n', b'{"type": 5}\n',
-                     b'{"type": ["hello"]}\n', b"not json\n", b"null\n"):
+        for line in (b"[1]\n", b"[1,2]\n", b'"hello"\n', b"null\n", b"123\n", b"{}\n",
+                     b"\xff\xfe\x80 not utf-8\n", b'{"x": 1}\n', b'{"type": 5}\n',
+                     b'{"type": ["hello"]}\n', b"not json\n"):
             with self.subTest(line=line):
                 await c.raw(line)
+                self.assertEqual(await c.recv(), self.NOT_AN_OBJECT)
                 await self.assert_ponged(c)
 
-    async def test_deeply_nested_json_is_ignored(self):
+    async def test_unknown_type_is_ignored_silently(self):
+        c = await self.connect()
+        await c.raw(b'{"type": "from-the-future", "x": 1}\n')
+        await self.assert_ponged(c)  # the next reply is the pong, so nothing was sent for it
+
+    async def test_deeply_nested_json_gets_an_error(self):
         c = await self.connect()
         await c.raw(b"[" * 5000 + b"\n")
+        self.assertEqual(await c.recv(), self.NOT_AN_OBJECT)
         await self.assert_ponged(c)
 
     async def test_oversize_line_drops_only_that_client(self):

@@ -630,8 +630,9 @@ class Server:
             try:
                 msg = json.loads(line)
             except (ValueError, RecursionError):  # bad JSON, bad UTF-8, or nesting too deep
-                continue
+                msg = None
             if type(msg) is not dict or type(msg.get("type")) is not str:
+                await send(writer, {"type": "error", "message": 'expected a JSON object with a "type"'})
                 continue
             kind = msg["type"]
             if kind == "ping":

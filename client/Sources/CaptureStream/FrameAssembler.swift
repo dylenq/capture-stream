@@ -9,8 +9,12 @@ import Foundation
 /// one `Data` per slice, for good, without losing any slice already received.
 ///
 /// Memory worst case: a forged first packet reserves `count * 1380` bytes, so 8 partials x 4096 slices x 1380
-/// bytes = 45,219,840 bytes (about 45 MB). The buffer is zero-filled pages that are not resident until written,
-/// so this is address space rather than memory, and no more than the old bound if every slice were sent.
+/// bytes = 45,219,840 bytes (about 45 MB). The pages are zero-filled and lazy, but one 1380-byte slice makes its
+/// whole page resident (16 KB on Apple Silicon), so a sender that writes one slice in every 12 can make the
+/// full 45 MB resident with about 2,700 small packets (measured: 44.96 MB). The 8-partial and 4096-packet limits
+/// are what enforce that bound. Filtering packets by sender (requirement SEC-02, deferred) is what removes the
+/// exposure.
+///
 /// Everything here runs on the video queue only; nothing takes a lock.
 struct FrameAssembler {
     /// Most slices one frame may claim. The server's largest frame is a few hundred slices.

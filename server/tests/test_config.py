@@ -1,8 +1,11 @@
+import math
 import os
+import subprocess
+import sys
 import tempfile
 import tomllib
 
-from loader import StrictTestCase, load_module
+from loader import ROOT, StrictTestCase, load_module
 
 srv = load_module("capture_streamd", "server/capture-streamd.py")
 
@@ -133,3 +136,71 @@ class ValidateConfigTest(StrictTestCase):
         for value in ("Card", "", "file", 1, None, ["demo"]):
             with self.subTest(value=value):
                 self.bad(self.config(source=value))
+
+
+class PaceConfigTest(StrictTestCase):
+    def config(self, **over):
+        config = srv.load_config(None)
+        config.update(over)
+        return config
+
+    def message(self, **over):
+        with self.assertRaises(srv.ConfigError) as caught:
+            srv.validate_config(self.config(**over))
+        return str(caught.exception)
+
+    def test_defaults(self):
+        config = srv.load_config(None)
+        self.assertEqual((config["pace"], config["pace_fraction"], config["pace_burst"]), (True, 0.25, 4))
+
+    def test_toml_overrides_the_defaults(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "config.toml")
+            with open(path, "w") as f:
+                f.write("pace = false\npace_fraction = 0.5\npace_burst = 8\n")
+            config = srv.load_config(path)
+        self.assertEqual((config["pace"], config["pace_fraction"], config["pace_burst"]), (False, 0.5, 8))
+        srv.validate_config(config)
+
+    def test_pace_is_a_bool(self):
+        for value in (True, False):
+            srv.validate_config(self.config(pace=value))
+        for value in ("yes", 1, 0, None, "true", [True]):
+            with self.subTest(value=value):
+                self.assertEqual(self.message(pace=value), "pace must be true or false")
+
+    def test_pace_fraction(self):
+        for value in (0.9, 0.01, 0.5, 0.25):
+            srv.validate_config(self.config(pace_fraction=value))
+        text = "pace_fraction must be a number above 0 and at most 0.9"
+        for value in (0, 0.0, 0.95, 1, 1.5, math.nan, math.inf, -math.inf, -0.1, True, False, "0.25", None):
+            with self.subTest(value=value):
+                self.assertEqual(self.message(pace_fraction=value), text)
+
+    def test_pace_burst(self):
+        for value in (1, 4, 64):
+            srv.validate_config(self.config(pace_burst=value))
+        text = "pace_burst must be a whole number from 1 to 64"
+        for value in (0, 65, 4.0, True, False, "4", -1, None):
+            with self.subTest(value=value):
+                self.assertEqual(self.message(pace_burst=value), text)
+
+    def test_errors_are_one_line(self):
+        for over in ({"pace": 1}, {"pace_fraction": 2}, {"pace_burst": 0}):
+            self.assertNotIn("\n", self.message(**over))
+
+    def test_bad_tuning_values_are_rejected_even_with_pace_off(self):
+        self.message(pace=False, pace_fraction=1.5)
+        self.message(pace=False, pace_burst=100)
+
+    def test_script_exits_2_with_one_line_naming_the_key(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "config.toml")
+            with open(path, "w") as f:
+                f.write("pace_fraction = 1.5\n")
+            proc = subprocess.run([sys.executable, str(ROOT / "server" / "capture-streamd.py"), "--config", path],
+                                  capture_output=True, text=True, timeout=20)
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        errors = [ln for ln in proc.stderr.splitlines() if ln.startswith("capture-streamd: ")]
+        self.assertEqual(errors, ["capture-streamd: pace_fraction must be a number above 0 and at most 0.9"])
+        self.assertEqual(proc.stderr.splitlines()[-1], errors[0])

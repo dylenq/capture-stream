@@ -26,6 +26,23 @@ if mode == "silent-exit":
 audio_fd = int(sys.argv[-1].split(":")[1])
 sys.stderr.write("fake ffmpeg: started\\n")
 sys.stderr.flush()
+if mode == "big":  # 20 KB frames (15 datagrams), so a paced frame takes real time to send
+    frame = b"\\xff\\xd8\\xff" + b"\\1" * 20000 + b"\\xff\\xd9"
+    while True:
+        os.write(audio_fd, b"\\0" * 960)
+        os.write(1, frame)
+        time.sleep(0.01)
+if mode == "one":  # a single 20 KB frame, then silence until killed
+    os.write(1, b"\\xff\\xd8\\xff" + b"\\1" * 20000 + b"\\xff\\xd9")
+    time.sleep(60)
+if mode == "die-mid-frame":  # three whole frames, the last with half of a fourth right behind it, then death
+    frame = b"\\xff\\xd8\\xff" + b"\\1" * 20000 + b"\\xff\\xd9"
+    for _ in range(2):
+        os.write(1, frame)
+        time.sleep(0.01)
+    os.write(1, frame + frame[:10000])
+    sys.stderr.write("fake ffmpeg: died\\n")
+    sys.exit(1)
 while True:
     os.write(audio_fd, b"\\0" * 960)
     os.write(1, b"\\xff\\xd8\\xff" + b"\\1" * 100 + b"\\xff\\xd9")

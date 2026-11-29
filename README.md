@@ -193,7 +193,7 @@ so on loopback 15 to 21 frames are missing in the first second; this is expected
 (`stopped after N frames, M dropped by the pacer`) shows how many.
 
 In the stats overlay and in `--log-stats`, `dropped` counts frame numbers that were never shown, including
-frames the server's pacer dropped. `incomplete` is the part of that where some packets arrived but not all.
+frames the server's pacer dropped. `incomplete` is normally part of that: frames where some packets arrived but not all.
 It is only reported when the next frame completes, so it does not move during a total outage.
 
 `tools/probe.py` counts loss over the frame IDs between its first and last complete frame, in two figures.

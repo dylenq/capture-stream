@@ -40,6 +40,26 @@ def fd_listing():
     return sorted(os.listdir(path))
 
 
+async def fd_settled(before, timeout=2.0):
+    """Wait for the descriptor listing to return to `before`; asyncio closes transports a loop
+    iteration or two after close() is called. Returns "" once it matches, else what is still open."""
+    deadline = time.monotonic() + timeout
+    while True:
+        now = fd_listing()
+        if now == before:
+            return ""
+        if time.monotonic() > deadline:
+            extra = sorted(set(now) - set(before))
+            where = []
+            for fd in extra:
+                try:
+                    where.append(f"{fd} -> {os.readlink(f'/proc/self/fd/{fd}')}")
+                except OSError:
+                    where.append(fd)
+            return f"still open: {where}; closed since: {sorted(set(before) - set(now))}"
+        await asyncio.sleep(0.01)
+
+
 class FakeStreamer:
     """Stands in for Streamer: start can be gated or made to fail, crash() simulates ffmpeg dying."""
 

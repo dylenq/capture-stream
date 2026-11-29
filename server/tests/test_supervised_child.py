@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from control_harness import STAND_IN, Client, fd_listing, srv
+from control_harness import STAND_IN, Client, fd_listing, fd_settled, srv
 from loader import AsyncStrictTestCase
 
 
@@ -49,7 +49,7 @@ class SupervisedCrashLoopTest(AsyncStrictTestCase):
         self.assertEqual(replies[4]["message"], "ffmpeg exited: fake ffmpeg: boom")
         self.assertEqual(hooks, ["pre_start", "post_stop"])
         self.assertIsNone(server.session)
-        self.assertEqual(fd_listing(), before)
+        self.assertEqual(await fd_settled(before), "")
         with self.assertRaises(ChildProcessError):
             os.waitpid(-1, os.WNOHANG)
 

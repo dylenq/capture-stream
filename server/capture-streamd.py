@@ -489,7 +489,8 @@ class Server:
             return await self._stop_locked()
 
     async def start_session(self, writer, peer_ip, request):
-        """Replace any session with a new one. Returns None, or the error text for the client."""
+        """Replace any session with a new one and queue its ok reply. Returns None, or the error
+        text for the client."""
         return await asyncio.shield(self._spawn(self._start_transition(writer, peer_ip, request)))
 
     async def _start_transition(self, writer, peer_ip, request):
@@ -515,6 +516,14 @@ class Server:
                 session.streamer = streamer
                 self.session = session
                 session.supervisor = self._spawn(self._supervise(session))
+                # Queued before the lock is released, so a takeover's "stopped" can never overtake
+                # it. write() does not wait for the client; the caller drains afterwards.
+                try:
+                    writer.write(json.dumps({"type": "ok", "mode": session.mode_name,
+                                             "modes": list(self.config["modes"]),
+                                             **session.mode}).encode() + b"\n")
+                except (OSError, RuntimeError):
+                    pass  # the client went away; its handler stops the session
                 log.info("streaming %s %dx%d@%d to %s", session.mode_name, session.mode["width"],
                          session.mode["height"], session.mode["fps"], peer_ip)
         # A stalled client must never hold up a transition, so the notice goes out after the lock.
@@ -617,8 +626,7 @@ class Server:
                 if error is not None:
                     await send(writer, {"type": "error", "message": error, "fatal": True})
                 else:
-                    await send(writer, {"type": "ok", "mode": request["mode_name"], "modes": list(modes),
-                                        **request["mode"]})
+                    await writer.drain()  # the transition queued the ok
             elif kind == "bye":
                 return
 

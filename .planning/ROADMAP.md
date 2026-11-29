@@ -77,6 +77,9 @@ A brownfield reliability milestone for a working low-delay streamer. Phases are 
   4. Packets are sent without first copying header and payload into a new buffer, and the client assembles each frame into one buffer; the Phase 1 golden header and reassembly tests still pass
 
 **Plans**: TBD
+- [x] 04-01-PLAN.md
+- [x] 04-02-PLAN.md
+- [ ] 04-03-PLAN.md
 
 ## Parallelisation
 
@@ -89,4 +92,4 @@ Phases 2 and 3 touch different languages and files (`server/` vs `client/`) and 
 | 1. Test and CI foundations | 3/3 | Complete    | 2026-11-29 |
 | 2. Server reliability | 3/3 | Complete    | 2026-11-29 |
 | 3. Client reliability | 3/3 | Complete    | 2026-11-29 |
-| 4. Wi-Fi stream quality | 0/0 | Not started | - |
+| 4. Wi-Fi stream quality | 2/3 | In Progress | - |

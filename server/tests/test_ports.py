@@ -1,8 +1,4 @@
-"""Port handling as it behaves today.
-
-TEST-01 asks for port validation tests. There is no validation yet, so this is satisfied as
-"ports are accepted unvalidated today"; real validation tests arrive with SRV-03 in Phase 2.
-"""
+"""Port handling: load_config and Streamer take ports as given; validate_config checks the control port."""
 import os
 import tempfile
 
@@ -16,12 +12,19 @@ class PortsTest(StrictTestCase):
         self.assertEqual(srv.DEFAULT_CONFIG["control_port"], 47100)
 
     def test_out_of_range_control_port_passes_through(self):
-        # Pinned: SRV-03 will reject ports outside 1-65535; update this test then.
+        # load_config is a plain loader; validate_config (run by main) rejects the port.
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "c.toml")
             with open(path, "w") as f:
                 f.write("control_port = 99999\n")
             self.assertEqual(srv.load_config(path)["control_port"], 99999)
+
+    def test_validate_config_rejects_bad_control_ports(self):
+        for port in (0, 65536, "abc"):
+            with self.subTest(port=port):
+                config = dict(srv.DEFAULT_CONFIG, control_port=port)
+                with self.assertRaises(srv.ConfigError):
+                    srv.validate_config(config)
 
     def test_streamer_accepts_invalid_client_ports(self):
         # Pinned: SRV-03 will validate hello ports; update this test then.

@@ -20,6 +20,7 @@ import os
 import signal
 import socket
 import struct
+import sys
 import subprocess
 import threading
 import time
@@ -37,6 +38,14 @@ PING_TIMEOUT = 3.0
 NO_FRAMES_TIMEOUT = 4.0
 SOI = b"\xff\xd8\xff"
 EOI = b"\xff\xd9"
+FFMPEG = "ffmpeg"
+MAX_FRAME_BUFFER = 16 * 1024 * 1024  # a frame that never ends must not grow the buffer without bound
+HOOK_TIMEOUT = 15.0
+RESTART_DELAYS = (1.0, 2.0, 4.0)  # wait before each ffmpeg restart inside RESTART_WINDOW
+RESTART_WINDOW = 60.0
+STDERR_LINES = 10  # trailing ffmpeg stderr lines kept for the log
+MIN_SIZE, MAX_SIZE = 160, 4096  # custom and configured mode width/height limits
+MIN_FPS, MAX_FPS = 1, 240
 
 DEFAULT_CONFIG = {
     "listen": "0.0.0.0",
@@ -55,6 +64,40 @@ DEFAULT_CONFIG = {
 }
 
 log = logging.getLogger("capture-streamd")
+
+
+class ConfigError(Exception):
+    """The configuration cannot be used; the message is shown to the operator as one line."""
+
+
+def is_int(v):
+    """True for a real integer. bool is rejected on purpose."""
+    return type(v) is int
+
+
+def valid_port(v):
+    return is_int(v) and 1 <= v <= 65535
+
+
+def validate_config(config):
+    """Raise ConfigError for anything that would break the server later. Never raises anything else."""
+    if not valid_port(config.get("control_port")):
+        raise ConfigError("control_port must be a whole number from 1 to 65535")
+    modes = config.get("modes")
+    if type(modes) is not dict:
+        raise ConfigError("modes must be a table of [modes.<name>] tables")
+    for name, mode in modes.items():
+        if type(mode) is not dict:
+            raise ConfigError(f"mode {name}: must be a table with width, height and fps")
+        if not all(is_int(mode.get(k)) for k in ("width", "height", "fps")):
+            raise ConfigError(f"mode {name}: width, height and fps must be whole numbers")
+        if not (MIN_SIZE <= mode["width"] <= MAX_SIZE and MIN_SIZE <= mode["height"] <= MAX_SIZE
+                and MIN_FPS <= mode["fps"] <= MAX_FPS):
+            raise ConfigError(f"mode {name}: width/height must be {MIN_SIZE}-{MAX_SIZE} "
+                              f"and fps {MIN_FPS}-{MAX_FPS}")
+    default = config.get("default_mode")
+    if type(default) is not str or default not in modes:
+        raise ConfigError(f"default_mode {default!r} is not a defined mode")
 
 
 def load_config(path):
@@ -333,7 +376,7 @@ def custom_mode(msg):
         width, height, fps = int(msg["width"]), int(msg["height"]), int(msg["fps"])
     except (KeyError, TypeError, ValueError):
         return None
-    if not (160 <= width <= 4096 and 160 <= height <= 4096 and 1 <= fps <= 240):
+    if not (MIN_SIZE <= width <= MAX_SIZE and MIN_SIZE <= height <= MAX_SIZE and MIN_FPS <= fps <= MAX_FPS):
         return None
     # MJPEG needs even dimensions for 4:2:0.
     return {"width": width & ~1, "height": height & ~1, "fps": fps}
@@ -351,9 +394,15 @@ async def main():
                         help="stream a generated test pattern and tone instead of a capture card")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    config = load_config(args.config)
+    try:
+        config = load_config(args.config)
+    except tomllib.TOMLDecodeError as e:
+        raise ConfigError(f"cannot parse {args.config}: {e}") from None
+    except OSError as e:
+        raise ConfigError(f"cannot read {args.config}: {e}") from None
     if args.demo:
         config["source"] = "demo"
+    validate_config(config)
     server = Server(config)
     tcp = await asyncio.start_server(server.handle, config["listen"], config["control_port"])
     log.info("listening on %s:%d", config["listen"], config["control_port"])
@@ -361,8 +410,15 @@ async def main():
         await tcp.serve_forever()
 
 
-if __name__ == "__main__":
+def run():
     try:
         asyncio.run(main())
+    except ConfigError as e:
+        print(f"capture-streamd: {e}", file=sys.stderr)
+        sys.exit(2)
     except KeyboardInterrupt:
         pass
+
+
+if __name__ == "__main__":
+    run()

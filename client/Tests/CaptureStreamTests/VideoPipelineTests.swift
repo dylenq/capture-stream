@@ -48,6 +48,48 @@ final class VideoPipelineTests: XCTestCase {
         XCTAssertGreaterThan(stats.snapshot().fps, 0)
     }
 
+    /// Holds on to every session it is given, so a new session can never reuse a freed one's address.
+    private final class SessionLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var sessions: [VTDecompressionSession] = []
+        func add(_ session: VTDecompressionSession) { lock.lock(); sessions.append(session); lock.unlock() }
+        var count: Int { lock.lock(); defer { lock.unlock() }; return sessions.count }
+        var distinct: Int { lock.lock(); defer { lock.unlock() }; return Set(sessions.map { ObjectIdentifier($0) }).count }
+    }
+
+    /// A decode call that fails outright (the session died, for example after sleep) must not leave the dead
+    /// session in place: each frame is counted as dropped and rebuilds the session, and after three in a row
+    /// the software decoder takes over.
+    func testFailedDecodeCallDropsTheSessionAndFallsBackAfterThree() throws {
+        let jpeg = try Self.makeJPEG(width: 64, height: 48)
+        try Self.requireDecoder(width: 64, height: 48)
+        let stats = StreamStats()
+        let shown = ShownLog()
+        let sessions = SessionLog()
+        let pipeline = VideoPipeline(stats: stats, upscaler: nil, showHook: { shown.add($0) },
+                                     decodeCall: { session, _, _ in
+            sessions.add(session)
+            return OSStatus(kVTInvalidSessionErr)
+        })
+        pipeline.reset(width: 64, height: 48)
+        func send(_ id: UInt32) {
+            pipeline.queue.sync {
+                jpeg.withUnsafeBytes { raw in
+                    pipeline.handle(Wire.VideoPacket(frameID: id, index: 0, count: 1, captureMicros: 1, payload: raw))
+                }
+            }
+        }
+        for id in UInt32(1)...3 { send(id) }
+        XCTAssertEqual(stats.snapshot().droppedTotal, 3, "each failed frame is counted as dropped")
+        XCTAssertEqual(shown.count, 0)
+        XCTAssertEqual(sessions.count, 3)
+        XCTAssertEqual(sessions.distinct, 3, "every failure must build a new session")
+
+        send(4)                                                    // software decoder now: no decode call
+        XCTAssertEqual(sessions.count, 3)
+        XCTAssertEqual(shown.count, 1)
+    }
+
     func testRepeatedResetFromTestThreadNeverTraps() {
         let pipeline = VideoPipeline(stats: StreamStats(), frameHook: { _ in })
         for i in 0..<200 {

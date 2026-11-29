@@ -21,6 +21,10 @@ final class VideoPipeline {
     /// Tests replace the decode step with this to exercise reassembly without a decoder or GPU.
     private let frameHook: ((FrameAssembler.Completed) -> Void)?
 
+    /// One VideoToolbox decode call. Tests replace it to make the call itself fail.
+    typealias DecodeCall = (VTDecompressionSession, CMSampleBuffer, @escaping VTDecompressionOutputHandler) -> OSStatus
+    private let decodeCall: DecodeCall
+
     // Owned by `queue`.
     private var assembler = FrameAssembler()
 
@@ -59,8 +63,13 @@ final class VideoPipeline {
     }
 
     init(stats: StreamStats, frameHook: ((FrameAssembler.Completed) -> Void)? = nil,
-         upscaler: FrameUpscaling? = Upscaler(), showHook: ((CVImageBuffer) -> Void)? = nil) {
+         upscaler: FrameUpscaling? = Upscaler(), showHook: ((CVImageBuffer) -> Void)? = nil,
+         decodeCall: @escaping DecodeCall = { session, sample, handler in
+             VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: [], infoFlagsOut: nil,
+                                               outputHandler: handler)
+         }) {
         self.stats = stats
+        self.decodeCall = decodeCall
         self.frameHook = frameHook
         self.upscaler = upscaler
         self.showHook = showHook
@@ -162,9 +171,19 @@ final class VideoPipeline {
         // Setting an async or temporal flag would leave the box empty on return and silently drop frames,
         // so `flags` must stay empty, or this must switch to a queue.async hop with a generation re-check.
         let result = OSAllocatedUnfairLock<(status: OSStatus, image: CVImageBuffer?)?>(uncheckedState: nil)
-        VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: [],
-                                          infoFlagsOut: nil) { status, _, image, _, _ in
+        let rc = decodeCall(session, sample) { status, _, image, _, _ in
             result.withLockUnchecked { $0 = (status, image) }
+        }
+        guard rc == noErr else {
+            // The call itself failed (kVTInvalidSessionErr after the Mac wakes, a GPU switch): the handler
+            // never runs and every later frame would fail the same way. Drop this session so the next frame
+            // builds a new one, and count the frame as lost.
+            VTDecompressionSessionInvalidate(session)
+            self.session = nil
+            hardwareFailures += 1
+            if hardwareFailures >= 3 { useSoftwareDecoder = true }
+            stats.addDroppedFrames(1)
+            return
         }
         guard let (status, image) = result.withLockUnchecked({ $0 }) else { return }
         guard status == noErr, let image else {

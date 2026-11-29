@@ -1,7 +1,7 @@
 ---
 phase: 02-server-reliability
 verified: 2026-11-29T12:50:00Z
-status: human_needed
+status: passed
 score: 5/6 must-haves verified
 covered_files:
   - server/capture-streamd.py
@@ -112,3 +112,12 @@ No blocking gaps. The server behaved correctly in every real-process scenario ru
 
 _Verified: 2026-11-29_
 _Verifier: Claude (gsd-verifier)_
+
+## Resolution of Open Items
+
+Completed 2026-11-29, after this report was written at commit `f50127a`.
+
+1. **Criterion 2 / SRV-03 (lines that are not JSON objects got no reply).** Changed in `9200c9e`: a control line that fails to decode, is not an object, or has no string `type` is answered with `{"type": "error", "message": "expected a JSON object with a \"type\""}`. This supersedes decision D-10. Covered by new rows in `server/tests/test_control.py` (`[1,2]`, `"hello"`, `null`, `123`, a non-UTF-8 line, `{}`). A missing port still defaults to 47101/47102 by design (D-09).
+2. **Code review criticals.** CR-01 (stalled client wedging its handler) fixed in `3d116ad`, CR-02 (unguarded supervisor) in `7eae72d`, CR-03 (unbounded wait after SIGKILL) in `599c1ee`; warnings WR-01 to WR-05 and WR-08 fixed in `eaf4f63`, `5b19a62`, `931af67`, `fa15ed0`, `a9661bd`. WR-06 (`hello` flood from one connection) and WR-07 (pid-reuse window) are not fixed: see `02-REVIEW.md`.
+3. **Two reply-ordering faults found by CI on Linux**, fixed in `f50127a` and `03f6f4e`: every `hello` reply is now queued while the session lock is held.
+4. **CI.** Pull request #1, run 46265686080 on commit `03f6f4e`: `server (3.11)`, `server (3.13)` and `client` all passed. The suite is 138 tests.

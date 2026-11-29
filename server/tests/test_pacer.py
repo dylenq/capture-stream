@@ -95,7 +95,7 @@ def old_datagrams(frame_id, frame, captured):
 
 class PacerCase(StrictTestCase):
     def streamer(self, **config):
-        s = srv.Streamer(dict(srv.DEFAULT_CONFIG, **config), MODE, "127.0.0.1", 47101, 47102)
+        s = srv.Streamer({**srv.DEFAULT_CONFIG, "pace": True, **config}, MODE, "127.0.0.1", 47101, 47102)
         self.addCleanup(s.sock.close)
         return s
 

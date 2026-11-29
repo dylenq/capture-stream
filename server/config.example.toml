@@ -27,8 +27,9 @@ post_stop = ""
 # drop from. With pace = true the packets of a frame are sent in small groups spread over part of the
 # frame interval instead. The cost is delay: the last packet of a frame leaves up to pace_fraction of a
 # frame interval later (about 4 ms at 60 fps), and the delay shown in the app includes it.
-# pace = false sends each frame back to back, as before.
-pace = true
+# pace = false (the default) sends each frame back to back. Turn it on if the app's stats overlay shows
+# incomplete frames on your Wi-Fi.
+pace = false
 # Part of the frame interval a frame is spread over: above 0, at most 0.9. This is also the most delay added.
 pace_fraction = 0.25
 # Smallest group size, 1 to 64 packets. Groups are never closer than 1 ms, so a larger pace_fraction gives

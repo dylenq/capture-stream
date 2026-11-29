@@ -161,15 +161,15 @@ class PaceConfigTest(StrictTestCase):
 
     def test_defaults(self):
         config = srv.load_config(None)
-        self.assertEqual((config["pace"], config["pace_fraction"], config["pace_burst"]), (True, 0.25, 4))
+        self.assertEqual((config["pace"], config["pace_fraction"], config["pace_burst"]), (False, 0.25, 4))
 
     def test_toml_overrides_the_defaults(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "config.toml")
             with open(path, "w") as f:
-                f.write("pace = false\npace_fraction = 0.5\npace_burst = 8\n")
+                f.write("pace = true\npace_fraction = 0.5\npace_burst = 8\n")
             config = srv.load_config(path)
-        self.assertEqual((config["pace"], config["pace_fraction"], config["pace_burst"]), (False, 0.5, 8))
+        self.assertEqual((config["pace"], config["pace_fraction"], config["pace_burst"]), (True, 0.5, 8))
         srv.validate_config(config)
 
     def test_pace_is_a_bool(self):

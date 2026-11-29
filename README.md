@@ -142,7 +142,7 @@ Logs: `journalctl --user -u capture-streamd -f`
 | `audio_source` | `default` | PulseAudio/PipeWire source name |
 | `default_mode` | `720p60` | mode used if the app doesn't pick one |
 | `pre_start`, `post_stop` | empty | shell commands run before streaming starts / after it stops, e.g. to free the card from another program |
-| `pace` | `true` | spread each frame's UDP packets over part of the frame interval instead of sending them back to back (see Wi-Fi below) |
+| `pace` | `false` | `true` spreads each frame's UDP packets over part of the frame interval instead of sending them back to back (see Wi-Fi below) |
 | `pace_fraction` | `0.25` | part of the frame interval a frame is spread over: above 0, at most 0.9. It is also the most delay pacing adds |
 | `pace_burst` | `4` | smallest group size, 1 to 64 packets |
 | `[modes.NAME]` | `720p60`, `1080p30`, `1080p60` | `width`, `height`, `fps` offered to the app |
@@ -172,9 +172,10 @@ UDP port 4264), using macOS's built-in WebKit, and doesn't go through the captur
 ### Wi-Fi
 
 A frame is dozens of UDP packets. Sent back to back they reach the access point as one burst, and Wi-Fi
-tends to drop packets from bursts; one missing packet loses the whole frame. With `pace = true` (the
-default) the server sends each frame's packets in small groups spread over a quarter of the frame interval
-instead. The price is delay: the last packet of a frame leaves up to `pace_fraction` of a frame interval
+tends to drop packets from bursts; one missing packet loses the whole frame. With `pace = true` the server
+sends each frame's packets in small groups spread over a quarter of the frame interval instead. It is off
+by default: on the link it was measured on (1080p60, a few metres from the access point) no frames were
+lost either way and pacing only added delay, so turn it on if your overlay shows incomplete frames. The price is delay: the last packet of a frame leaves up to `pace_fraction` of a frame interval
 later, about 4 ms at 60 fps. The capture time is stamped when the frame is read, so the delay figure in the
 app and in `tools/probe.py` now includes it. Pacing does not use a queue: if a newer frame arrives while an
 older one is still being sent, the rest of the old frame goes out at once and a frame that was never started
@@ -187,7 +188,7 @@ within measurement noise, a few percent of one core either way (`python3 server/
 prints it). To check on the Linux box, compare the server's CPU in `top` while streaming with pacing on and
 with it off.
 
-To turn pacing off, add the line `pace = false` to `~/.config/capture-stream/config.toml` above the first
+To turn pacing on, add the line `pace = true` to `~/.config/capture-stream/config.toml` above the first
 `[modes.…]` line and run `systemctl --user restart capture-streamd`. In TOML a setting written after a
 `[modes.…]` heading belongs to that mode, so the server refuses to start if it finds one there and says so
 in `journalctl --user -u capture-streamd -n 20`.
@@ -209,8 +210,8 @@ line reads `video: 480 complete frames, 3 incomplete, 17 missing, 60.0 fps, 44.4
 To find out whether pacing helps on your link, quit the Capture Stream app on the Mac first (the probe
 uses the same UDP ports), then run these from the Mac, from the same spot each time:
 
-1. With the default config, run `python3 tools/probe.py <server> --mode 1080p60 --seconds 60` and keep the
-   whole output.
+1. With `pace = true` set and the service restarted, run
+   `python3 tools/probe.py <server> --mode 1080p60 --seconds 60` and keep the whole output.
 2. Set `pace = false`, restart the service, and run the same command again. Do the pair twice (on, off,
    on, off), because Wi-Fi varies from minute to minute.
 3. Compare each pair: the `video:` line's incomplete and missing counts, the `capture->receive delay`
@@ -221,7 +222,7 @@ uses the same UDP ports), then run these from the Mac, from the same spot each t
    frames the server dropped itself, not frames the network lost; the first second of a paced run accounts for
    most of M, and M can be one or two more than the probe saw. Pacing will add about 4 ms of delay: that is
    its price. If the loss figure is clearly lower with pacing on in both pairs, pacing is earning it and you
-   can leave it on. If the loss figure is not lower, set `pace = false`.
+   can leave it on. If the loss figure is not lower, leave pacing off.
 5. Report the card's frame size: the `video:` Mbps divided by fps gives bytes per frame, and that divided
    by 1380 gives packets per frame.
 

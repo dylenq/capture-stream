@@ -66,7 +66,7 @@ DEFAULT_CONFIG = {
     "video_device": "/dev/video0",
     "audio_source": "default",
     "default_mode": "720p60",
-    "pace": True,
+    "pace": False,
     "pace_fraction": 0.25,
     "pace_burst": 4,
     "pre_start": "",

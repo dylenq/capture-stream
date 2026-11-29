@@ -50,7 +50,7 @@ class PacerChildCase(StrictTestCase):
         self.port = self.rx.getsockname()[1]
 
     def make(self, mode=None, **config):
-        config = dict(srv.DEFAULT_CONFIG, source="demo", **config)
+        config = {**srv.DEFAULT_CONFIG, "source": "demo", "pace": True, **config}
         return srv.Streamer(config, mode or config["modes"]["720p60"], "127.0.0.1", self.port, self.port)
 
     def poll(self, condition, what="the condition"):
@@ -333,7 +333,7 @@ class PacerFailureSupervisedTest(AsyncStrictTestCase):
             made.append(s)
             return s
 
-        server = srv.Server(dict(srv.DEFAULT_CONFIG, source="demo"))
+        server = srv.Server(dict(srv.DEFAULT_CONFIG, source="demo", pace=True))
         server.streamer_factory = factory
 
         async def hook(name):
@@ -416,7 +416,7 @@ class RestartMidFrameTest(AsyncStrictTestCase):
                 counters.append(shared)
             return streamer
 
-        server = srv.Server(dict(srv.DEFAULT_CONFIG, source="demo"))
+        server = srv.Server(dict(srv.DEFAULT_CONFIG, source="demo", pace=True))
         server.streamer_factory = factory
 
         async def hook(name):

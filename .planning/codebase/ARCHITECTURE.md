@@ -1,5 +1,5 @@
 ---
-last_mapped_commit: 88830dc4d94b660e01c61e5b40a5941a3bb0e533
+last_mapped_commit: 8bd1e3836211766a6f60a18f1e81322a568ec9dd
 last_mapped_at: 2026-11-29
 ---
 <!-- refreshed: 2026-11-29 -->
@@ -11,216 +11,265 @@ last_mapped_at: 2026-11-29
 ## System Overview
 
 ```text
- Linux host                                              macOS 14+ app (SwiftPM)
-┌───────────────────────────────────────┐              ┌──────────────────────────────────────────────┐
-│ `server/capture-streamd.py`           │              │ `client/Sources/CaptureStream/`              │
-│  asyncio loop: Server (control TCP)   │◀── TCP 47100 │  StreamClient (@MainActor, NWConnection)     │
-│  Streamer: ffmpeg + 2 sender threads  │  JSON lines ─▶│   hello/ping/bye <-> ok/pong/error/stopped   │
-│   video thread  -> MJPEG slices       │── UDP 47101 ─▶│  UDPReceiver "video" queue -> VideoPipeline  │
-│   audio thread  -> 5 ms PCM chunks    │── UDP 47102 ─▶│  UDPReceiver "audio" queue -> AudioPlayer    │
-└───────────────┬───────────────────────┘              │  VideoPipeline -> VT decode -> Upscaler(GPU) │
-                │ stdout pipe + extra fd               │     -> AVSampleBufferDisplayLayer            │
-                ▼                                      │  AudioPlayer ring -> AVAudioSourceNode       │
-        ffmpeg (v4l2 + pulse | lavfi demo)             │  ControllerLink -> WebRTCBridge (WKWebView)  │
-                                                       │     -> PS4 Control4Free (HTTP + WebRTC)      │
- `tools/probe.py`: headless client (same protocol)     └──────────────────────────────────────────────┘
- `docs/`: static GitHub Pages site (no runtime link)
+ Linux box                                              Mac (macOS 14+)
+┌──────────────────────────────────────────┐          ┌──────────────────────────────────────────────┐
+│ ffmpeg (own session, `-c:v copy` MJPEG)  │          │ Views / SwiftUI (main actor)                  │
+│   stdout ─► Streamer._video_loop thread  │          │   StreamClient ◄── ConnectionMachine (pure)   │
+│              │ FrameSlot (1, newest wins)│          │      │ control NWConnection + 1 s timer        │
+│              ▼                           │  UDP     │      │ (callbacks on "control" queue → main)   │
+│            Streamer._pace_loop thread ───┼─────────►│  UDPReceiver(video) on VideoPipeline.queue    │
+│   pipe:N ─► Streamer._audio_loop thread ─┼─────────►│     FrameAssembler → VideoToolbox/ImageIO     │
+│   stderr ─► Streamer._stderr_loop thread │  47101/2 │     → (Upscaler, Metal) → display layer       │
+│                                          │          │  UDPReceiver(audio) on "audio" queue          │
+│ Server (asyncio): control TCP :47100  ◄──┼─────────►│     AudioPlayer ring → CoreAudio render       │
+│   Session ► supervisor task ► Streamer   │  TCP     └──────────────────────────────────────────────┘
+└──────────────────────────────────────────┘  JSON lines
 ```
 
 ## Component Responsibilities
 
 | Component | Responsibility | File |
 |-----------|----------------|------|
-| `Server` | TCP control loop, one active session, hooks, client ping timeout | `server/capture-streamd.py` |
-| `Streamer` | One ffmpeg process, parses JPEG frames, slices and sends UDP | `server/capture-streamd.py` |
-| `Wire` | Packet header layout and parsing (mirror of server constants) | `client/Sources/CaptureStream/Protocol.swift` |
-| `ConnectionMachine` | Pure reconnect state machine: events and time in, effects out (watchdog, retries, terminal states) | `client/Sources/CaptureStream/ConnectionMachine.swift` |
-| `StreamClient` | Shell around `ConnectionMachine`: performs its effects (control connection, timer, receivers, audio), ping/clock offset, stats snapshot | `client/Sources/CaptureStream/StreamClient.swift` |
-| `UDPReceiver` | BSD UDP socket drained by a `DispatchSourceRead` | `client/Sources/CaptureStream/UDPReceiver.swift` |
-| `VideoPipeline` | Frame reassembly, VideoToolbox JPEG decode, ImageIO fallback, display | `client/Sources/CaptureStream/VideoPipeline.swift` |
-| `Upscaler` | MetalFX spatial scale, CAS sharpen, nearest-neighbour | `client/Sources/CaptureStream/Upscaler.swift` |
-| `AudioPlayer` | Bounded PCM ring buffer, CoreAudio render callback | `client/Sources/CaptureStream/AudioPlayer.swift` |
-| `StreamStats` | Lock-protected counters and delay medians | `client/Sources/CaptureStream/StreamStats.swift` |
-| `VideoSettings` | UserDefaults-backed picture and custom-mode settings | `client/Sources/CaptureStream/VideoSettings.swift` |
-| `ControllerLink` | Control4Free protocol state machine (pad claim, input, keepalive) | `client/Sources/CaptureStream/ControllerLink.swift` |
-| `ControllerInput` | GameController to `PadState`, rumble, light bar | `client/Sources/CaptureStream/ControllerInput.swift` |
-| `WebRTCBridge` | Hidden WKWebView running the RTCPeerConnection; `postOffer` HTTP | `client/Sources/CaptureStream/WebRTCBridge.swift` |
-| Views | SwiftUI scenes, `VideoView` layer host, stats overlay | `client/Sources/CaptureStream/Views.swift`, `SettingsView.swift`, `CaptureStreamApp.swift` |
-| Probe | Test client that reports loss, fps, delay | `tools/probe.py` |
+| `Server` | Control TCP loop, one `Session`, hooks, shutdown, `closing` flag, one `asyncio.Lock` over every start and stop | `server/capture-streamd.py` |
+| `Session` | One client's stream: generation `gen`, owner writer, mode, ports, `Counters`, current `Streamer`, supervisor task, restart times | `server/capture-streamd.py` |
+| `Counters` | `frame_id` and `audio_seq`; shared by successive Streamers of one session so a restart keeps counting | `server/capture-streamd.py` |
+| `Streamer` | One ffmpeg process plus reader, stderr, and (when `pace`) pacer threads; owns the UDP socket | `server/capture-streamd.py` |
+| `FrameSlot` | One-frame, newest-wins hand-off from video reader to pacer; counts `dropped` | `server/capture-streamd.py` |
+| `pace_plan`, `restart_delay`, `parse_hello`, `validate_config`, `custom_mode`, `split_frames` | Pure helpers (no I/O), unit-tested directly | `server/capture-streamd.py` |
+| `send` / `queue_reply` / `send_quietly` | The control-write paths: bounded and per-writer serialised / buffer only / swallow failure | `server/capture-streamd.py` |
+| `Wire` | Packet layout, ports, `parseVideo`/`parseAudio`, `nowMicros()` | `client/Sources/CaptureStream/Protocol.swift` |
+| `ConnectionMachine` | Pure reducer: `Event` + time in, `[Effect]` out; holds every reconnect, watchdog and give-up rule | `client/Sources/CaptureStream/ConnectionMachine.swift` |
+| `StreamClient` | Main-actor shell: feeds events to the machine, performs effects (sockets, timers, audio, pipeline reset), publishes state | `client/Sources/CaptureStream/StreamClient.swift` |
+| `UDPReceiver` | BSD UDP socket, `DispatchSourceRead` on a caller-supplied or private queue, drains the socket | `client/Sources/CaptureStream/UDPReceiver.swift` |
+| `VideoPipeline` | Owns the serial `queue`; reassembly, decode, present, display layer enqueue/flush | `client/Sources/CaptureStream/VideoPipeline.swift` |
+| `FrameAssembler` | Bounded single-buffer frame assembly with per-slice fallback, eviction and resync (struct, no locks) | `client/Sources/CaptureStream/FrameAssembler.swift` |
+| `Upscaler` / `FrameUpscaling` / `InFlightCounter` | MetalFX and nearest-neighbour GPU scale with a cap of 2 frames in flight | `client/Sources/CaptureStream/Upscaler.swift` |
+| `AudioPlayer` | Bounded PCM ring (20 ms target, 60 ms max), CoreAudio render callback | `client/Sources/CaptureStream/AudioPlayer.swift` |
+| `StreamStats` | Lock-protected counters (dropped, incomplete, shown, delays, audio gaps) and `Snapshot` | `client/Sources/CaptureStream/StreamStats.swift` |
+| `VideoSettings` | UserDefaults-backed picture settings and custom mode | `client/Sources/CaptureStream/VideoSettings.swift` |
+| `ControllerLink`, `ControllerInput`, `WebRTCBridge` | Optional PS4 Control4Free feature (main actor); WebRTC through a hidden `WKWebView` | `client/Sources/CaptureStream/ControllerLink.swift`, `ControllerInput.swift`, `WebRTCBridge.swift` |
+| Views and app | Scenes, `VideoView` layer host, stats overlay, launch flags | `client/Sources/CaptureStream/Views.swift`, `SettingsView.swift`, `CaptureStreamApp.swift` |
+| `probe` | Headless test client; reports loss, fps, delay | `tools/probe.py` |
 
 ## Pattern Overview
 
-**Overall:** Two-process, low-latency pipeline with a TCP control plane and two UDP data planes. No re-encode on the server (MJPEG passthrough); the client decodes once and presents immediately.
+**Overall:** Two-process low-delay pipeline, single-owner server with a supervised child, and an event-reducer client control plane (functional core `ConnectionMachine`, imperative shell `StreamClient`).
 
 **Key Characteristics:**
-- No playback clock and no frame queue on the client: incomplete or out-of-order frames are dropped (`VideoPipeline.handle`, `guard packet.frameID > lastShown`).
-- Audio is the only buffered path, bounded to 60 ms with a 20 ms target (`AudioPlayer.maxBufferedFrames`).
-- Server holds at most one session; a new `hello` replaces the old owner (`Server.stop_session(replaced_by=...)`).
-- Liveness is client-driven: client pings every 1 s, server drops the session after `PING_TIMEOUT = 3.0` s of silence.
-- Wire constants are duplicated by hand in `server/capture-streamd.py`, `client/Sources/CaptureStream/Protocol.swift` and `tools/probe.py`; change all three together.
+- Nothing queues video. A frame is shown when complete or dropped; a late frame is dropped (`FrameAssembler.add`, `VideoPipeline.handle`). The only bounded buffers are: `FrameSlot` (one frame, newest wins), the Upscaler in-flight cap (2; over it the raw frame is shown), the audio ring (60 ms max).
+- Server holds at most one session. A new valid `hello` replaces it; the old owner gets `{"type":"stopped"}` after the lock is released.
+- Liveness is client-driven: client pings every 1 s, server drops the connection after `PING_TIMEOUT = 3.0` s of silence; client's watchdog is `ConnectionMachine.watchdog = 3` s without a pong.
+- Server never trusts a client: `parse_hello` and `validate_config` return errors, never raise.
+- Wire format v1 is duplicated by hand in `server/capture-streamd.py`, `client/Sources/CaptureStream/Protocol.swift`, `tools/probe.py`; golden tests pin it (`server/tests/test_wire_golden.py`, `client/Tests/CaptureStreamTests/WireTests.swift`, fixtures in `client/Tests/CaptureStreamTests/Fixtures/`).
 
 ## Layers
 
-**Server control plane:**
-- Purpose: accept clients, validate mode, start/stop sessions.
-- Location: `server/capture-streamd.py` (`Server`, `custom_mode`, `send`, `main`)
-- Depends on: `Streamer`, config dict from `load_config`.
+**Server control plane (asyncio):**
+- Purpose: accept clients, validate requests, run start/stop transitions, supervise ffmpeg.
+- Location: `server/capture-streamd.py` (`Server`, `Session`, `start_streamer`, `send`, `main`, `run`)
+- Depends on: `Streamer`, config dict from `load_config`/`validate_config`.
+- Used by: TCP clients.
 
-**Server data plane:**
-- Purpose: supervise ffmpeg and push datagrams.
-- Location: `server/capture-streamd.py` (`Streamer`)
-- Depends on: `ffmpeg` binary, one UDP socket shared by both sender threads.
+**Server media plane (threads):**
+- Purpose: supervise ffmpeg output and push datagrams.
+- Location: `server/capture-streamd.py` (`Streamer`, `FrameSlot`, `split_frames`, `pace_plan`)
+- Depends on: `ffmpeg` binary, one UDP socket shared by sender threads.
+- Used by: `Server` through `start_streamer` (worker thread via `asyncio.to_thread`).
 
-**Client transport:** `StreamClient` (TCP via `NWConnection`) and `UDPReceiver` (BSD sockets).
+**Client control plane (main actor):**
+- Purpose: decide (`ConnectionMachine`) and perform (`StreamClient`) connect, handshake, ping, retry, give-up.
+- Location: `client/Sources/CaptureStream/ConnectionMachine.swift`, `StreamClient.swift`
 
-**Client media:** `VideoPipeline`, `Upscaler`, `AudioPlayer`, `StreamStats`.
+**Client media plane (queues):**
+- Purpose: receive, reassemble, decode, upscale, display, play audio.
+- Location: `client/Sources/CaptureStream/UDPReceiver.swift`, `VideoPipeline.swift`, `FrameAssembler.swift`, `Upscaler.swift`, `AudioPlayer.swift`, `StreamStats.swift`
 
-**Client UI/state:** `@MainActor` `ObservableObject`s (`StreamClient`, `ControllerLink`, `ControllerInput`) observed by SwiftUI in `Views.swift`.
-
-**Controller side channel (independent of the stream):** `ControllerLink` + `ControllerInput` + `WebRTCBridge`, talking directly to a PS4, not to the server.
+**Presentation:** `client/Sources/CaptureStream/Views.swift`, `SettingsView.swift`, `CaptureStreamApp.swift`.
 
 ## Data Flow
 
-### Primary Request Path (connect and stream)
+### Primary request path (connect and stream)
 
-1. User connects (`ContentView.connect` in `Views.swift`, or `--connect` in `CaptureStreamApp.applyLaunchArguments`) -> `StreamClient.connect(host:mode:)`.
-2. Client binds UDP 47101/47102 (`UDPReceiver`) BEFORE the TCP connect (`bindReceivers`); the receivers stay bound across a reconnect and are released only when the session ends for good.
-3. On `.ready` (`.tcpReady`), the machine emits `sendHello`, `startAudio`, `sendPing`; the hello is `{"type":"hello","mode","video_port","audio_port"}` (+ `width/height/fps` for `custom`).
-4. Server `Server.start_session`: validates mode, stops any old session, runs `pre_start` hook, `asyncio.to_thread(streamer.start)`, registers session, replies `{"type":"ok", ...mode}`.
-5. ffmpeg stdout (MJPEG) -> `Streamer._video_loop` splits on SOI/EOI, slices into `VIDEO_PAYLOAD` (1380 B) datagrams `CV` header + slice (`_send_frame`). ffmpeg extra fd -> `_audio_loop` sends 960-byte (5 ms) `CA` packets.
-6. Client `"video"` queue: `Wire.parseVideo` -> `VideoPipeline.handle` reassembles slices by `frameID`, counts drops, builds the JPEG `Data`.
-7. `decodeAndShow`: fps cap (`passesFpsCap`) -> `VTDecompressionSessionDecodeFrame` (hardware) -> `present` -> optional `Upscaler.upscale` -> `show` enqueues a `CMSampleBuffer` with `DisplayImmediately` on `displayLayer.sampleBufferRenderer`.
-8. Client `"audio"` queue: `AudioPlayer.handle` copies PCM into the ring; the CoreAudio render callback drains it.
-9. Every 1 s a `DispatchSourceTimer` on the control queue feeds `.tick` to `ConnectionMachine`, which emits `sendPing` and `refreshStats` (publishes `StreamStats.snapshot()`) and enforces the 3 s watchdog. `pong` updates clock offset from the lowest-RTT sample (`bestRTT`).
+1. User connects; `StreamClient.connect` calls `feed(.userConnect)`; the machine returns `[setWarning(nil), bindReceivers, openConnection(token), startTimer]` (`ConnectionMachine.handle`).
+2. `StreamClient.bindReceivers` opens UDP 47101 (video, on `VideoPipeline.queue`) and 47102 (audio, private `"audio"` queue); idempotent across reconnects.
+3. `.tcpReady` produces `[sendHello, startAudio, sendPing]`. Hello: `{"type":"hello","mode",...,"video_port","audio_port"}` (plus `width/height/fps` for `custom`).
+4. Server `Server.serve_client` -> `parse_hello` -> `Server.start_session` (shielded task `_start_transition`): under `self.lock` it stops the old session (`_stop_locked`), runs `pre_start` (up to `HOOK_TIMEOUT` 15 s; the reply waits), builds the `Streamer`, starts it via `start_streamer`, installs `Session`, spawns `_supervise`, and queues `{"type":"ok","mode","modes",width,height,fps}` with `queue_reply` before releasing the lock. `serve_client` then drains with `send(writer)`.
+5. Client `ok` -> `.ok` -> `[resetPipeline, setWarning(nil), preventDisplaySleep]`; `VideoPipeline.reset` hops onto the video queue.
+6. ffmpeg stdout -> `Streamer._video_loop` (`split_frames`, bump `Counters.frame_id`, stamp `now_us()`) -> with `pace` on, `FrameSlot.put`; `Streamer._pace_loop` takes the frame and sends it in groups per `pace_plan` using `sendmsg([header, payload_slice])`; with `pace` off `_video_loop` calls `_send_frame` itself.
+7. Client `UDPReceiver` handler (on video queue) -> `Wire.parseVideo` -> `VideoPipeline.handle` -> `FrameAssembler.add` -> `decodeAndShow` (VideoToolbox, ImageIO after 3 failures) -> `present` -> optional `Upscaler.upscale` -> `show` (`renderer.enqueue`) and `StreamStats.frameShown`.
+8. Audio: ffmpeg pipe -> `Streamer._audio_loop` (5 ms PCM chunks, `AUDIO_HEADER`, `sock.sendto`) -> `AudioPlayer.handle` -> ring -> `AudioPlayer.render`.
+9. Every 1 s the client timer sends `ping`; server replies `pong` with `server_t` and runs `check_frames`; the client keeps the clock offset from the fastest RTT (`StreamClient.handle` "pong").
 
-### Failure and teardown flows
+### Capture failure and restart (server)
 
-- Client `bye`, EOF, or 3 s ping silence -> `Server.handle` `finally` -> `stop_session(owner=writer)` -> `Streamer.stop` (SIGTERM process group, SIGKILL after 3 s) -> `post_stop` hook.
-- Frozen card: `Server.check_frames` runs on each ping and sends `{"type":"error"}`; client shows it as `StreamClient.warning` (banner), stream stays up.
-- Another client connecting: old owner gets `{"type":"stopped"}`; the machine ends in `.failed("Streaming stopped: ...")` and does not reconnect.
-- Client loses a running stream (EOF, TCP failure, 3 s without a pong): `ConnectionMachine` enters `.reconnecting`, keeps receivers, last frame and display-sleep prevention, stops audio and retries at 0.5, 1, 2 s then every 3 s for up to 30 s; the view shows a grey "Reconnecting…" banner. A user disconnect, takeover, fatal server error or a failure before the first `ok` never reconnects.
+1. `Server._supervise_loop` waits for `Streamer.wait_exit` on a worker thread, outside the lock.
+2. Under the lock, if the session is still current: `restart_delay(session.restarts, now)` gives 1 s, 2 s, 4 s, then `None` (three restarts within `RESTART_WINDOW` 60 s).
+3. On a restart: `Streamer.stop` runs during the backoff, the owner gets `{"type":"error","message":"capture restarted: ..."}` (non-fatal, `send_quietly`), `await self.sleep(delay)` runs with the lock free, then a new `Streamer` shares `session.counters` (frame IDs and audio sequence continue).
+4. On give-up or a failed restart: `_give_up` stops the session (`post_stop` hook) and sends `{"type":"error","fatal":true}`.
 
-### Controller flow (PS4, optional)
+### Teardown and takeover
 
-1. `ContentView.updateController` -> `ControllerLink.start(host:)` -> `WebRTCBridge.start()` (JS `RTCPeerConnection`).
-2. JS posts `offer` -> `ControllerLink.handle(.offer)` -> `postOffer` (raw HTTP over `NWConnection` on a global queue) -> `bridge.answer`.
-3. Both data channels open -> `claimPad` (control channel `status`, `claim`), `ControllerInput.onChange` -> `sendInput` on the unordered `input` channel; keepalive every 250 ms, RTT probe every 2 s.
-4. Failures call `scheduleReconnect` (3 s retry via `DispatchWorkItem`).
+- Client `bye`, EOF, ping silence, over-long control line: `Server.handle` `finally` -> `stop_session(owner=writer)`; only stops if that writer still owns the session.
+- Another client connects: old owner receives `{"type":"stopped","reason":"another client connected"}`; client machine goes to `.failed("Streaming stopped: ...")` with no retry.
+- Frozen card: `Server.check_frames` (per ping) sends a non-fatal `error`; client shows it as `StreamClient.warning`, stream stays up; the machine clears it on frames shown or after 5 s.
+- SIGTERM/SIGINT: `main` closes the listener, `Server.shutdown` sets `closing`, stops the session (`post_stop`), closes every control writer. A second signal calls `Server.kill_streamer` and `os._exit(1)`.
 
-**State Management:**
-- Server: `Server.session` tuple `(writer, Streamer)` guarded by `asyncio.Lock`; `Streamer.stopping` is a `threading.Event`.
-- Client: published state on `@MainActor` objects; media state lives in non-isolated classes with their own locks (see below).
-- Persistent settings in `UserDefaults` (`host`, `mode`, `consoleHost`, `controllerEnabled`, plus `VideoSettings.Key` values).
+### Client reconnect
+
+- `.tcpClosed`, `.tcpFailed` or watchdog timeout while streaming -> `connectionEnded` -> `.reconnecting(attempt)` with `retryDelays` 0.5 s, 1 s, 2 s then 3 s; the give-up window is 30 s from first loss, reset after 10 s of stable streaming. Receivers and display stay up.
+- A gap over 30 s between ticks (Mac slept) fails instead of reconnecting, so a sleeping Mac does not take the stream back from another client.
+- Every event carries the attempt `token`; stale events are ignored in `ConnectionMachine.handle`.
 
 ## Threading Model
 
 ### Server (`server/capture-streamd.py`)
 
-| Execution context | Touches |
+| Context | Owns / touches |
 |---|---|
-| asyncio event loop (main thread, `asyncio.run(main())`) | All `Server` methods, `Server.session`, TCP reader/writer, `check_frames` (reads `Streamer.last_frame_time`, `started_at`, `alive()`), hooks via `create_subprocess_shell` |
-| Worker thread from `asyncio.to_thread` | `Streamer.start` (spawns ffmpeg, creates threads) and `Streamer.stop` (kill, `join(timeout=2)`, `sock.close()`); keeps blocking `wait`/`join` off the loop |
-| `Streamer._video_loop` daemon thread | Blocking `os.read` on ffmpeg stdout, `sock.sendto` to `video_addr`, writes `frames_sent`, `last_frame_time` |
-| `Streamer._audio_loop` daemon thread | Blocking `os.read` on the audio pipe, `sock.sendto` to `audio_addr`, closes its read fd on exit |
-| ffmpeg child (own session via `start_new_session=True`) | Capture; killed as a group with `os.killpg` |
+| asyncio loop (main thread, `asyncio.run(main())`) | All `Server` state: `session`, `next_gen`, `closing`, `writers`, `_tasks`; TCP reads/writes; hooks; `Session.restarts`; `Session.streamer` assignment |
+| Shielded transition tasks (`_spawn` of `_start_transition`, `_stop_transition`) | Run on the loop under `Server.lock`; a cancelled caller cannot abandon a half-done start or stop (`asyncio.shield`) |
+| One supervisor task per session (`Session.supervisor`) | Waits for ffmpeg exit, restarts, gives up. Cancelled by `_stop_locked` unless it is the current task |
+| Worker thread from `asyncio.to_thread` | `Streamer.start`, `Streamer.stop`, `Streamer.wait_exit` (blocking); keeps the loop free |
+| `_video_loop` reader thread | Blocking `os.read` on ffmpeg stdout; owns and closes that stream; `split_frames`; writes `Counters.frame_id`; `FrameSlot.put` (pace) or `_send_frame` (no pace); writes `buffer_peak` |
+| `_pace_loop` thread (only when `pace`) | The only video sender when pacing: `FrameSlot.take`, `pace_plan`, `_wait_until`, `sendmsg`; writes `frames_sent`, `last_frame_time` |
+| `_audio_loop` reader thread | Blocking `os.read` on the audio pipe; owns and closes it; `sock.sendto`; writes `Counters.audio_seq` |
+| `_stderr_loop` drain thread | Reads ffmpeg stderr so a full pipe never stalls ffmpeg; owns and closes it; fills `stderr_tail` (last 10 lines) |
+| ffmpeg child (`start_new_session=True`) | Own process group; ended by `os.killpg` |
 
-Rules:
-- Only the event loop mutates `Server.session`; never touch it from sender threads.
-- Sender threads share one UDP socket (`Streamer.sock`); `sendto` on a datagram socket is safe across the two threads.
-- `frames_sent` / `last_frame_time` are plain attributes written by the video thread and read by the loop without a lock; reads are advisory only (health check), keep them that way (single writer, float/int assignment).
-- Shutdown is cooperative: `stopping.set()`, then ffmpeg dies, `os.read` returns empty, loops exit. `join(timeout=2)` can time out and `sock.close()` then races a thread still in `sendto` (caught by `except OSError`).
+Locks and guards:
+- `Server.lock` (`asyncio.Lock`): held across every start and stop and across supervisor decisions; never re-entered. Only transitions assign `Server.session`. Supervisor sleeps and `send_quietly` calls happen with it released so a stalled client cannot hold a transition up.
+- `_send_locks` (`WeakKeyDictionary` of per-writer `asyncio.Lock`): `send` serialises drains on one transport (two concurrent `drain()` calls assert on Python 3.11) and bounds each send to `SEND_TIMEOUT` 2 s; a timeout aborts the transport and raises.
+- `FrameSlot._cond` (`threading.Condition`): guards the single item, `_closed`, `dropped`; `wake` (`threading.Event`) is set under that lock by `put` and `close`, cleared by `take`.
+- `start_streamer`'s local `threading.Lock`: settles which side stops a streamer when a start is cancelled mid-flight.
+- `Streamer.stopping` (`threading.Event`): cooperative stop for all threads.
+
+Rules a change must keep (server):
+- Nothing queues video. `FrameSlot` holds one frame; a waiting frame is dropped whole when a newer one arrives. Never add a deque or queue between reader and sender.
+- Reader threads never wait on the pacer: `FrameSlot.put` never blocks and the video reader must not take a lock the pacer holds.
+- Each descriptor is closed by the thread that uses it (`stream.close()` in the `finally` of `_video_loop`, `_audio_loop`, `_stderr_loop`). `Streamer.start` closes only streams not yet handed to a thread. `Streamer._release` order is fixed: `stopping.set()`, `slot.close()`, `_terminate()` (SIGTERM then SIGKILL to the group), join threads (2 s), then `sock.close()` last, so no sender is in `sendmsg` when the socket closes.
+- With `pace` on the pacer is the only video sender; `_video_loop` must not also send.
+- `_end_after_pacer_failure` only signals (closes slot, SIGKILLs the group); it must not join itself or take a lock `_release` holds. The supervisor then restarts.
+- Control writes go through `send` (bounded) or `queue_reply` (buffer only). The `ok` reply is queued while `Server.lock` is held so a takeover's `stopped` can never overtake it.
+- `frames_sent`, `last_frame_time`, `buffer_peak` are plain attributes with one writer thread; the loop reads them for `check_frames` only (advisory).
+- Stop and start run via `_spawn` + `asyncio.shield`; do not `await` them unshielded from a handler that can be cancelled.
 
 ### Client (`client/Sources/CaptureStream/`)
 
-| Execution context | Touches |
+| Context | Owns / touches |
 |---|---|
-| Main actor / main queue | `StreamClient` (all state and effects; connection callbacks, timer ticks and receive completions hop here with `DispatchQueue.main.async` plus `MainActor.assumeIsolated`), the retry `DispatchWorkItem`, `ControllerLink`, `ControllerInput` (GameController handlers delivered on main, wrapped in `MainActor.assumeIsolated`), `WebRTCBridge` (WKWebView callbacks), SwiftUI views, `VideoView.layout` -> `VideoPipeline.setViewPixelSize`, `UserDefaults.didChangeNotification` observer (`queue: .main`) -> `VideoPipeline.loadSettings`, `VideoPipeline.reset` (called from `StreamClient` on `resetPipeline`; it runs its work on the video queue) |
-| `"control"` DispatchQueue (serial, `.userInitiated`, owned by `StreamClient`) | The `NWConnection` (started on it), its state and receive callbacks, and the 1 s `DispatchSourceTimer`; each callback stamps `ProcessInfo.systemUptime` here and then hops to main, so a stalled main thread cannot cause a false watchdog |
-| `VideoPipeline.queue` (`"video"`, serial, `.userInteractive`, shared with the video `UDPReceiver`'s read source) | `Wire.parseVideo`, `VideoPipeline.handle`, `VideoPipeline.reset`'s work, and all pipeline state: the frame assembler, `session`, `jpegFormat`, `size`, `hardwareFailures`, `useSoftwareDecoder`, `generation`, `shownSeq`; also calls `decodeAndShow`, renderer `enqueue` and `flush`, `stats.*` |
-| `"audio"` DispatchQueue (serial, `.userInteractive`) | `Wire.parseAudio`, `AudioPlayer.handle` (writes ring under `os_unfair_lock`), `stats.audioReceived/addAudioGap/addAudioSkip` |
-| VideoToolbox output handler | `VTDecompressionSessionDecodeFrame` is called with no async or temporal flag, so it returns after the handler has run, but the handler runs on a VideoToolbox thread, not on the video queue. It only stores its result in a locked box that the video queue reads right after the call; it touches no pipeline state |
-| Metal completion handler (`MTLCommandBuffer.addCompletedHandler`, Metal-owned thread) | `Upscaler` completion closure hops back with `VideoPipeline.queue.async`, which checks the generation and sequence number before `show` enqueues to the display layer and calls `stats.frameShown`; it decrements the `Upscaler` in-flight counter first |
-| CoreAudio real-time render thread (`AVAudioSourceNode` block) | `AudioPlayer.render` takes the same `os_unfair_lock` as `handle`; never allocate or block here beyond that lock |
-| Global queue (`.userInitiated`) | `postOffer` `NWConnection` callbacks; `Atomic` guard makes the continuation resume once |
-| WebKit web content process | JS `RTCPeerConnection`; messages hop to main via `WKScriptMessageHandler` |
+| Main actor | `StreamClient` (all state, `ConnectionMachine`, `retry` work item), `ControllerLink`, `ControllerInput`, `WebRTCBridge`, SwiftUI; `UserDefaults.didChangeNotification` observer (`queue: .main`) -> `VideoPipeline.loadSettings`; `VideoView.layout` -> `VideoPipeline.setViewPixelSize` |
+| `"control"` queue (`.userInitiated`, `StreamClient.controlQueue`) | `NWConnection` callbacks and the 1 s `DispatchSourceTimer`. Each stamps the arrival time with `StreamClient.clock()` and hops to main with the token; nothing else runs here |
+| `VideoPipeline.queue` (`"video"`, serial, `.userInteractive`) | All reassembly and decode state: `assembler` (`FrameAssembler`), `session`, `jpegFormat`, `size`, `hardwareFailures`, `useSoftwareDecoder`, `generation`, `presentedSeq`, `shownSeq`; `UDPReceiver` for video runs here; `renderer.enqueue` and `renderer.flush`; `reset` hops here |
+| VideoToolbox thread | The output handler only stores `(status, image)` in a local `OSAllocatedUnfairLock` box; `decodeAndShow` on the video queue reads it after `VTDecompressionSessionDecodeFrame` returns |
+| Metal completion thread | `Upscaler` completion calls `showLater`, which does `queue.async` back to the video queue, re-checks `generation` and `seq > shownSeq`, then `show` and `stats.frameShown` |
+| `"audio"` queue (`.userInteractive`) | `UDPReceiver` for audio, `Wire.parseAudio`, `AudioPlayer.handle` |
+| CoreAudio real-time thread | `AudioPlayer.render` (`AVAudioSourceNode` block) |
+| Global queue / `Atomic` guard | `WebRTCBridge.postOffer` callbacks |
 
-Synchronisation primitives (add new shared state under the matching one):
-- `VideoPipeline.state` (`OSAllocatedUnfairLock<PictureState>`): `settings`, `viewPixels`, `status`, `nextDue` (fps cap). Written from main, read on decode path.
-- `Upscaler.lock` (`NSLock`): serialises `upscale(...)` calls and its pools/scaler/scratch/`config`; GPU command order guarantees output order.
-- `AudioPlayer.lock` (`os_unfair_lock`): ring buffer indices, `buffered`, `priming`, `lastSequence`. Main reads `queuedMs` under it; `start()/stop()` (main) call `clear()` under it. Lock order is ring lock then `StreamStats` lock (`addAudioGap`, `addAudioSkip` inside `handle`); never take the ring lock while holding the stats lock.
-- `StreamStats.lock` (`os_unfair_lock`): all counters; called from video queue, Metal thread, audio queue and main.
+Locks and guards:
+- `VideoPipeline.state` (`OSAllocatedUnfairLock<PictureState>`): `settings`, `viewPixels`, `status`, `nextDue` (fps cap); written from main, read on the video queue.
+- `Upscaler.lock` (`NSLock`): serialises `upscale` and guards config, pools, scaler, scratch. `InFlightCounter` has its own `OSAllocatedUnfairLock` so the GPU completion handler never waits behind an `upscale` call still encoding; `isBusy` reads it without `Upscaler.lock`.
+- `AudioPlayer.lock` (`os_unfair_lock`): ring indices, `buffered`, `priming`, `lastSequence`. Lock order: ring lock, then `StreamStats` lock (`addAudioGap`, `addAudioSkip` inside `handle`); never take the ring lock while holding the stats lock.
+- `StreamStats.lock` (`OSAllocatedUnfairLock`): all counters; called from the video queue, audio queue and main.
+- `FrameAssembler` and `ConnectionMachine` take no locks: the first is video-queue-only, the second main-actor-only.
 
-No unsynchronised crossings remain in the video path: `VideoPipeline.reset` runs on the video queue like `handle`. `ConnectionMachine` is a value owned by `StreamClient` and only touched on the main actor.
+Rules a change must keep (client):
+- Nothing queues video. The re-dispatch in `present` (`showLater`) moves one decoded frame; it is not a frame queue. Late or older frames are dropped (`FrameAssembler.add`, `shownSeq` check).
+- `renderer.enqueue` and `renderer.flush` happen only on the video queue; `renderer` is fetched once in `VideoPipeline.init` on the main thread.
+- Every other thread reaches reassembly and decoder state by hopping to `VideoPipeline.queue` (`reset` does this). Work finishing on another thread must re-check `generation` before showing.
+- `VTDecompressionSessionDecodeFrame` keeps `flags: []`; the output handler must stay a box-fill. An async or temporal flag would leave the box empty on return and silently drop frames.
+- The video receiver must keep running on `VideoPipeline.queue` (passed as `queue:` to `UDPReceiver`).
+- Do not take a lock or allocate in `AudioPlayer.render` beyond the ring lock.
+- `ConnectionMachine` stays pure: no sockets, timers or clocks; time arrives as `now` from a clock that counts through sleep (`StreamClient.clock`, `CLOCK_MONOTONIC`). Add reconnect rules there, effects in `StreamClient.perform`.
+- Timestamp events where they arrive (`controlQueue`), not where the main thread gets to them.
 
 ## Key Abstractions
 
-**Frame reassembly (`VideoPipeline.Partial`):**
-- Purpose: collects `count` slices per `frameID`; completes only when all arrive.
-- Pattern: drop-on-loss; older partials are discarded when a newer frame completes; `frameID` is a wrapping UInt32 (server increments mod 2^32).
+**Frame (wire):**
+- Purpose: a JPEG sliced into 1380-byte payloads (`VIDEO_PAYLOAD` / `Wire.videoPayloadSize`), 20-byte header with `frame_id`, `index`, `count`, `capture_us`.
+- Examples: `server/capture-streamd.py` `Streamer._send_datagrams`, `client/Sources/CaptureStream/FrameAssembler.swift`.
+- Pattern: drop-on-loss, wrapping `UInt32` frame IDs compared by wrapping distance.
 
-**Session tuple (`Server.session`):**
-- Purpose: single-owner stream; ownership compared by writer identity (`is`).
+**`FrameAssembler`:**
+- Single buffer at `index * videoPayloadSize` while every slice conforms; one `Data` per slice after the first non-conforming slice (never moves back).
+- Bounds: `maxSlices` 4096, `maxPartials` 8; eviction prefers partials far ahead of the last shown, then longest idle; evicted IDs remembered (16) so late slices do not take a slot.
+- Resync: a frame ID more than `restartGap` 600 behind, or `lateResyncFrames` 30 late frames in a row, forgets the numbering.
+- Reports `skipped` (frame IDs never completed, capped at 4096) and `incomplete` (partials given up on) in `Completed`; `StreamStats` shows them as dropped and incomplete.
 
-**`PadState` (`ControllerInput.swift`):** immutable snapshot of buttons/sticks/touches in Control4Free units; `ControllerInput.onChange` emits only on change.
+**`Session` (server):** generation-numbered, owner compared by writer identity (`is`); `_current(session)` compares `gen`, so a stale supervisor does nothing after a takeover.
 
-**`VideoSettings`:** value type loaded from `UserDefaults`; `Key` enum is the single list of defaults keys shared by `SettingsView` (`@AppStorage`) and the pipeline.
+**`ConnectionMachine`:** `State` (`idle`, `connecting`, `streaming`, `reconnecting(attempt:)`, `failed(String)`), `Event`s with tokens, `Effect`s. Constants: `watchdog` 3 s, `connectTimeout` 10 s, `handshakeTimeout` 25 s (covers a slow `pre_start`), `giveUpWindow` 30 s, `stableStreaming` 10 s, `warningLifetime` 5 s.
 
 ## Entry Points
 
 **Server:**
-- Location: `server/capture-streamd.py` (`main()`, run as `python3 capture-streamd.py [--config PATH] [--demo]`)
-- Triggers: systemd user unit `server/capture-streamd.service` (installed by `server/install.sh`) or manual run.
+- Location: `server/capture-streamd.py` (`run()` -> `asyncio.run(main())`; `python3 capture-streamd.py [--config PATH] [--demo]`)
+- Triggers: systemd user unit `server/capture-streamd.service` (installed by `server/install.sh`) or manual run. `ConfigError` exits with status 2 and one line on stderr.
 
-**Client:**
-- Location: `client/Sources/CaptureStream/CaptureStreamApp.swift` (`@main CaptureStreamApp`)
-- Triggers: app launch; launch flags `--connect <host> [--mode m]`, `--controller <ip>`, `--upscale`/`--no-upscale`, `--show-stats`, `--log-stats` parsed in `applyLaunchArguments`.
+**Client app:**
+- Location: `client/Sources/CaptureStream/CaptureStreamApp.swift` (`@main CaptureStreamApp`, `applyLaunchArguments`, `AppDelegate`)
+- Flags: `--connect <host> [--mode m]`, `--controller <ip>`, `--upscale`/`--no-upscale`, `--show-stats`, `--log-stats`.
 
-**Probe:** `tools/probe.py <host> [--mode] [--seconds] [--save-frame]`.
-
-**Build:** `client/make-app.sh` (release build, bundle with `client/Info.plist`, ad-hoc codesign into `client/build/`).
+**Probe:** `tools/probe.py` (`main()`, `frame_loss`); **Smoke:** `tools/smoke.sh`.
 
 ## Architectural Constraints
 
-- **Threading:** see Threading Model. Server is asyncio + 2 daemon threads per session; client media runs off the main actor on dedicated queues.
-- **Global state:** none at module level on the server except `log` and `DEFAULT_CONFIG` (note `load_config` does a shallow `dict(DEFAULT_CONFIG)` copy; a config `[modes]` table replaces the whole default modes dict). Client singletons are owned by `CaptureStreamApp` `@StateObject`s; `UserDefaults.standard` is shared global state.
-- **Fixed ports:** client binds UDP 47101/47102 with `SO_REUSEADDR` (`Wire.videoPort/audioPort`); only one stream per Mac. Server sends to the TCP peer's IP, so NAT between hosts breaks it.
-- **Protocol:** version byte is 1 on both sides but neither side checks it on receive.
+- **Threading:** see Threading Model. Server is asyncio plus 3 reader/drain threads and an optional pacer thread per Streamer; client media runs off the main actor on the video and audio queues.
+- **Global state:** server module level has only `log`, `DEFAULT_CONFIG`, `_send_locks`. `load_config` copies `modes` so `DEFAULT_CONFIG` is never mutated; a config `[modes]` table adds to or replaces built-in modes by name. Client: `UserDefaults.standard` is shared; singletons are `@StateObject`s of `CaptureStreamApp`.
+- **Fixed ports:** client binds UDP 47101/47102 with `SO_REUSEADDR` (`Wire.videoPort/audioPort`); one stream per Mac. Server sends to the TCP peer's IP, so NAT between hosts breaks it. `hello` may name other ports (`parse_hello` accepts 1-65535).
+- **Protocol:** version byte is 1 on both sides; neither side checks it on receive.
 - **MTU:** datagrams capped at 1400 B (`MAX_DATAGRAM`); no FEC or retransmit.
-- **Clock sync:** delays rely on wall clocks plus ping/pong offset (`StreamStats.setClockOffset`); stats are only meaningful after the first pong.
+- **Pacing:** `capture_us` is stamped on the reader thread before pacing, so reported delay includes pacing time (up to `pace_fraction` of a frame interval). `pace_plan` never spaces groups closer than `MIN_PACE_GAP` 1 ms.
+- **Clock sync:** delay figures use wall clocks plus the ping/pong offset (`StreamStats.setClockOffset`); only meaningful after the first pong.
+- **Control line size:** a control line over the asyncio reader limit drops only that client (`ValueError` in `serve_client`).
 - **Circular imports:** none (single Swift module, single-file Python).
 
 ## Anti-Patterns
 
-### Touching video pipeline state off its queue
+### Adding a queue to the video path
 
-**What happens:** reassembly, decode session, format, size and failure flags are confined to `VideoPipeline.queue`. Reading or writing them from main, from the VideoToolbox handler or from a Metal callback reintroduces the race that `reset` used to have.
-**Why it's wrong:** unsynchronised dictionary and session mutation across threads can crash or drop the first frames.
-**Do this instead:** hop onto `VideoPipeline.queue` with `async` and re-check the generation, as `reset` and the Metal completion do. Never add `dispatchPrecondition` to the VideoToolbox handler: it runs on a VideoToolbox thread.
+**What happens:** buffering frames (a deque between reader and sender, a frame queue before decode) to smooth jitter.
+**Why it's wrong:** delay builds up; low delay is the product.
+**Do this instead:** keep `FrameSlot` newest-wins on the server and drop in `FrameAssembler`/`present` on the client.
 
-### Locking inside the audio render callback
+### Touching video state or the renderer off the video queue
 
-**What happens:** `AudioPlayer.render` takes `os_unfair_lock` shared with the network queue.
-**Why it's wrong:** a descheduled `"audio"` queue thread can stall the real-time thread (glitches).
-**Do this instead:** keep the critical section copy-only as it is now; do not add stats calls, logging or allocation inside `render` or inside the lock in `handle`.
+**What happens:** calling `renderer.enqueue`/`flush` or mutating assembler/decoder state from main, VideoToolbox's thread or a Metal thread.
+**Why it's wrong:** unsynchronised data races; a frame from before a reset can be shown after it.
+**Do this instead:** `queue.async` onto `VideoPipeline.queue` and re-check `generation` and `seq` as `VideoPipeline.present` and `reset` do.
+
+### Reconnect logic in `StreamClient`
+
+**What happens:** adding timers or branching on connection state in the shell.
+**Why it's wrong:** the rules become untestable and race with token checks.
+**Do this instead:** add an `Event`/`Effect` and a transition in `client/Sources/CaptureStream/ConnectionMachine.swift` with a test in `client/Tests/CaptureStreamTests/ConnectionMachineTests.swift`.
+
+### Closing a stream or socket from another thread
+
+**What happens:** closing a pipe or the UDP socket while a reader or sender thread is still using it.
+**Why it's wrong:** reused descriptor numbers, `EBADF`, sends to the wrong file.
+**Do this instead:** let the owning thread close in its `finally`; kill ffmpeg so reads return empty; close the socket last in `Streamer._release`.
 
 ### Duplicated wire constants
 
-**What happens:** header layouts and ports are redefined in `server/capture-streamd.py`, `Protocol.swift`, `tools/probe.py`.
-**Do this instead:** change all three in the same commit and update the docstring at the top of `server/capture-streamd.py`.
+**What happens:** changing a header in one file.
+**Why it's wrong:** three hand-kept copies drift silently.
+**Do this instead:** change `server/capture-streamd.py`, `client/Sources/CaptureStream/Protocol.swift`, `tools/probe.py` together and update the golden tests and `client/Tests/CaptureStreamTests/Fixtures/`.
 
 ## Error Handling
 
-**Strategy:** degrade, report over the control channel, never crash the stream loop.
+**Strategy:** narrow `except` at I/O boundaries, tell the client in-band, never raise on bad client input.
 
 **Patterns:**
-- Server: catch `ConnectionError`/`IncompleteReadError` in `Server.handle`; ignore malformed JSON lines; `OSError` on `sendto` is logged and the frame skipped; control-channel errors are `{"type":"error","message"}` messages.
-- Client: `ConnectionMachine` ends a session in `.failed(message)` (and `StreamClient` mirrors it) or moves a lost stream to `.reconnecting`; non-fatal server problems set `warning`; hardware JPEG decode falls back to ImageIO after 3 consecutive failures (`VideoPipeline.decodeAndShow`); `Upscaler.upscale` returns `false` and the frame is shown un-upscaled.
+- Server: `parse_hello` returns `(None, message)`; non-fatal `{"type":"error"}` for a bad hello keeps the connection; `fatal: true` ends the client's session. Control-send failure is `OSError`/`TimeoutError`, caught in `Server.handle`. Hooks time out after `HOOK_TIMEOUT` and are SIGKILLed by group. `Streamer.start` cleans up fully on failure.
+- Client: `ConnectionMachine` turns failures into `.failed(message)` or `.reconnecting`; `StreamClient.perform` returns a message for local failures (ports, audio) which becomes `.localFailure`. Hardware decode falls back to ImageIO after 3 consecutive failures; a failed decode call invalidates the session so the next frame rebuilds it. `Upscaler.upscale` returns `false` and the frame is shown raw.
 
 ## Cross-Cutting Concerns
 
-**Logging:** server uses `logging` (`log`, INFO to stderr, picked up by journald); client uses `print` to stdout only with `--log-stats`.
-**Validation:** server validates custom modes (`custom_mode`: 160-4096 px, 1-240 fps, even dimensions); client validates packet magic and length in `Wire.parse*`.
-**Authentication:** none on the stream (LAN trust); the controller link talks plain HTTP/WebRTC to the PS4 with no credentials.
+**Logging:** server uses `logging` (`log = logging.getLogger("capture-streamd")`, INFO); client prints state and stats lines only with `--log-stats` (format pinned in `StreamStats.Snapshot.logLine`, read by `client/scripts/`).
+**Validation:** `validate_config` at start-up, `parse_hello` and `custom_mode` per hello; `Wire.parseVideo`/`parseAudio` return nil for bad packets; `FrameAssembler.add` rejects out-of-range counts and mismatched stored counts.
+**Authentication:** none; the control port is open to the LAN.
+**Testing:** server `server/tests/` (unittest, `python -X dev -W error`), client `client/Tests/CaptureStreamTests/` (`swift test`, also under ThreadSanitizer), both in `.github/workflows/ci.yml`.
 
 ---
 

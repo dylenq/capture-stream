@@ -1,221 +1,269 @@
 ---
-last_mapped_commit: 88830dc4d94b660e01c61e5b40a5941a3bb0e533
+last_mapped_commit: 8bd1e3836211766a6f60a18f1e81322a568ec9dd
 last_mapped_at: 2026-11-29
 ---
 # Codebase Concerns
 
 **Analysis Date:** 2026-11-29
 
-Scope: `server/capture-streamd.py` (360 lines), `client/Sources/CaptureStream/*.swift`, `tools/probe.py`, `server/install.sh`, `server/capture-streamd.service`, `client/make-app.sh`. Each item is marked **Verified** (confirmed in code at the cited lines) or **Not reproduced** (follows from the code and platform semantics but was not run). Items from the brief that were checked are marked "(brief)".
+Scope: `server/capture-streamd.py` (1015 lines), `client/Sources/CaptureStream/*.swift`, `tools/probe.py`, `server/install.sh`, `server/capture-streamd.service`, `client/make-app.sh`, `.github/workflows/ci.yml`.
+
+This document lists only what is still true on branch `reliability-wifi-tests`. Phases 1 to 4 fixed the earlier audit's races, unguarded starts, unvalidated input, unbounded memory, missing watchdog, unpaced bursts and missing tests (see "Resolved since the earlier audit" at the end). Nothing was run for this refresh: it was written by reading the code and the phase reports.
+
+Evidence labels:
+- **Verified in code** - the cited lines were read in this pass and show the behaviour. The consequence may still be reasoned; that is stated per entry.
+- **From a review, not re-checked** - taken from a phase review or verification report; the code was not re-read for this claim.
+- **Not exercised** - no test or run covers it.
+
+## What is and is not tested
+
+- Server: 191 unit and loopback tests under `-X dev -W error` and `tools/smoke.sh` (counts from `.planning/phases/04-wi-fi-stream-quality/04-UAT.md`, not re-run here). CI (`.github/workflows/ci.yml`) runs them on Python 3.11 and 3.13 (ubuntu-24.04), plus a `--demo` smoke test.
+- Client: 116 tests (1 opt-in benchmark skipped), also under ThreadSanitizer, on `macos-15` in CI (same source, not re-run here). Test target is in `client/Package.swift`; pure types `FrameAssembler`, `ConnectionMachine`, `Wire` are well covered.
+- Not exercised by any test: a real capture card (v4l2, PulseAudio/PipeWire), a real Wi-Fi link, the `StreamClient` shell with real sockets under ThreadSanitizer, `ControllerLink`/`WebRTCBridge` against a PS4 or Control4Free, sleep and wake, and the systemd unit. `--demo` stands in for the card; loopback has no loss mechanism.
+- `client/scripts/e2e-reconnect.sh` is the only end-to-end check of the client shell. It last passed at `1ef1634`, before the Phase 3 fix round; it was not re-run at HEAD because the owner's app held UDP 47101/47102 (From a review, not re-checked: `.planning/phases/03-client-reliability/03-VERIFICATION.md`). 04-UAT.md records a later pass (exit 0, all steps), also not re-run here.
 
 ## Tech Debt
 
-**No tests, no CI (brief) - Verified:**
-- Issue: `git ls-files` lists no test file, no test target in `client/Package.swift` (one `.executableTarget`), and no `.github/` or other CI config. Executable targets are also awkward to unit-test; protocol and reassembly logic has no seam.
-- Files: `client/Package.swift`, `server/capture-streamd.py`, `client/Sources/CaptureStream/VideoPipeline.swift`, `client/Sources/CaptureStream/Protocol.swift`
-- Impact: Every concern in this file is unguarded against regression. `tools/probe.py` is the only integration check and it is manual.
-- Fix approach: Split the pure logic into a library target (`Wire` parsing, frame reassembly, `custom_mode`-style validation) and add `Tests/`. Server: `unittest` for `custom_mode`, hello validation, and the JPEG splitter in `Streamer._video_loop` (extract it into a pure function first). Add a CI job that runs `python3 -m py_compile`, the server tests and `swift build`.
+**Wire constants defined three times - Verified in code:**
+- Issue: The header layout is still hand-copied in `server/capture-streamd.py` (`VIDEO_HEADER`, `AUDIO_HEADER`, `PROTOCOL_VERSION` at line 35, packing at lines 422 and 550), `client/Sources/CaptureStream/Protocol.swift` (offsets `4`, `8`, `10`, `12` hard-coded in `parseVideo`/`parseAudio`) and `tools/probe.py`. Ports 47100/47101/47102 appear in all three plus `server/config.example.toml`. `Wire.videoPayloadSize = 1380` in `Protocol.swift` duplicates `VIDEO_PAYLOAD` in the server and `FrameAssembler` depends on it.
+- Impact: A drift is no longer silent for the header bytes: `server/tests/test_wire_golden.py` and `client/Tests/CaptureStreamTests/WireTests.swift` (with `Fixtures`) pin the layout. Nothing generates the three copies from one source, and I did not verify that the Swift fixtures are produced by the Python packer rather than copied by hand.
+- Fix approach: Confirm the Swift fixtures are checked against the Python test's bytes in CI; if not, generate them from `server/tests/test_wire_golden.py`. Keep CLAUDE.md's "change all three" note.
 
-**Wire-format constants duplicated in three places (brief) - Verified:**
-- Issue: Header layout, magics and ports are hand-copied: `server/capture-streamd.py:29-34` (`VIDEO_HEADER = "!2sBBIHHQ"`, `AUDIO_HEADER`, `PROTOCOL_VERSION`), `client/Sources/CaptureStream/Protocol.swift:5-13,29-47` (offsets `4`, `8`, `10`, `12` hard-coded in `parseVideo`), and `tools/probe.py:18-19`. Ports 47100/47101/47102 appear in `server/capture-streamd.py:43,302`, `Protocol.swift:6-8`, `tools/probe.py:25-29`, `server/config.example.toml:5`.
-- Impact: A header change silently breaks one consumer. Nothing checks that the three agree.
-- Fix approach: Keep one written spec (the docstring at `server/capture-streamd.py:8-11` is the de facto spec) and add a golden-bytes test that packs a header in Python and parses it in Swift, or at least in `tools/probe.py`.
+**Protocol version and flags are never checked - Verified in code:**
+- Issue: The server writes `PROTOCOL_VERSION` and `flags=0` (`server/capture-streamd.py:422,550`). `Wire.parseVideo`/`parseAudio` check only the two magic bytes (`client/Sources/CaptureStream/Protocol.swift:30,41`) and `tools/probe.py:96,111` ignore bytes 2 and 3. Neither `hello` nor the `ok` reply (`server/capture-streamd.py:736`) carries a version.
+- Impact: A future incompatible server is parsed as v1 and produces garbage, not a clear error. Matters when WIFI-06 (FEC, needs wire format v2) is built.
+- Fix approach: Add `version` to `hello` and `ok`; make the client drop packets with an unknown version byte and show a banner.
 
-**Protocol version and flags are never checked - Verified:**
-- Issue: Server writes `PROTOCOL_VERSION` and `flags=0` (`server/capture-streamd.py:154,207`). `Wire.parseVideo`/`parseAudio` check only magic bytes (`Protocol.swift:30,41`); byte 2 (version) and byte 3 (flags) are ignored. The JSON `hello`/`ok` exchange carries no version either (`StreamClient.swift:109`, `capture-streamd.py:307`).
-- Impact: A future incompatible server is parsed as if it were v1, producing garbage instead of a clear error.
-- Fix approach: Send `version` in `hello`/`ok`; drop packets whose version byte differs and surface a warning.
+**`install.sh` and the unit file can disagree on the interpreter - Verified in code:**
+- Issue: `server/install.sh:6` tests whichever `python3` is first on `PATH` for 3.11+; `server/capture-streamd.service:6` hard-codes `/usr/bin/python3`.
+- Impact: On a host where `PATH` python is newer than `/usr/bin/python3` (pyenv, Homebrew on Linux), install reports success and the service fails at `import tomllib`, then restarts every 2 s.
+- Fix approach: Check `/usr/bin/python3` in `install.sh`, or write the resolved interpreter into the installed unit.
 
-**Startup config is not validated - Verified:**
-- Issue: `load_config` (`server/capture-streamd.py:60-68`) does `config.update(tomllib.load(f))`. Unknown keys and typos pass silently; a missing file falls back to defaults with only an info log. `default_mode` is never checked against `modes`, so `modes[mode_name]` is only hit later at hello time (`:294`) and a bad `default_mode` yields `unknown mode` to every client.
-- Fix approach: Validate keys, types and `default_mode in modes` after load; exit non-zero with a clear message.
+**Config errors restart-loop under systemd - Verified in code (reasoned consequence):**
+- Issue: `run()` exits 2 on a `ConfigError` (`server/capture-streamd.py:1004-1009`); `server/capture-streamd.service:7-8` has `Restart=on-failure` and `RestartSec=2` with no `RestartPreventExitStatus=2`. From a review, not re-checked: `02-REVIEW.md` WR-02 (start-limit borderline at 2 s).
+- Impact: A bad `config.toml` restarts every 2 s until systemd's start limit trips; the operator sees repeated one-line stderr messages in the journal.
+- Fix approach: Add `RestartPreventExitStatus=2` to the unit.
 
-**`install.sh` and the unit file can disagree on the interpreter - Verified:**
-- Issue: `server/install.sh:6` checks whichever `python3` is first on `PATH` for 3.11+, but `server/capture-streamd.service:6` hard-codes `/usr/bin/python3`. On a host where `PATH` python is newer than `/usr/bin/python3` (pyenv, Homebrew-on-Linux), install succeeds and the service fails at `import tomllib`.
-- Fix approach: Have `install.sh` write the resolved interpreter path into the installed unit, or check `/usr/bin/python3` explicitly.
+**`tools/probe.py` is fragile on hostile or short input - Verified in code:**
+- Issue: `AUDIO_HEADER.unpack_from(data)` (`tools/probe.py:96`) and `VIDEO_HEADER.unpack_from(data)` (`:111`) raise `struct.error` on a datagram shorter than the header; `json.loads(line)` in `control_reader` (`:74`) is unguarded.
+- Impact: A stray packet on the probe's ports kills the audio thread or aborts the run. Tool only, not shipped.
+- Fix approach: Length-check before unpack; wrap `json.loads`.
 
-**`tools/probe.py` weaknesses - Verified:**
-- Issue: `frames` (`tools/probe.py:64,94`) is only pruned when a frame completes, the same pattern as the client. `VIDEO_HEADER.unpack_from(data)` (`:90`) and `AUDIO_HEADER.unpack_from(data)` (`:75`) raise `struct.error` on any short packet, killing the audio thread or aborting the run. `json.loads(line)` in `control_reader` (`:53`) is unguarded.
-- Fix approach: Guard unpack with a length check; prune old frame ids.
+**`StreamClient` shell has no unit tests (review WR-04) - From a review, not re-checked:**
+- Issue: `.planning/phases/03-client-reliability/03-VERIFICATION.md` records WR-04 as accepted: the effect-performing shell in `client/Sources/CaptureStream/StreamClient.swift` (receive re-arm, token checks, effect ordering, timer and connection teardown) has no unit tests because there is no fake `NWConnection` seam. `e2e-reconnect.sh` is the only coverage. The same report says TSan covers the pipeline stress test and the machine tests, not the shell with real sockets.
+- Impact: A leak of a timer, connection or display-sleep assertion on an unusual transition order would not be caught by `swift test`.
+- Fix approach: Inject a small `Transport` protocol (open, send, cancel, timer) into `StreamClient`; test connect-while-reconnecting, disconnect-while-connecting, two quick connects, and a failing effect mid-batch.
 
-## Known Bugs
+**Server is a single 1015-line file - Verified in code:**
+- Issue: Wire constants, config, the pacer, `Streamer`, supervisor and control server all live in `server/capture-streamd.py`. The lock rules (who may await what while holding `Server.lock`) are not written down in one place (From a review, not re-checked: `02-REVIEW.md` IN-04).
+- Impact: Harder to change the transition code safely.
+- Fix approach: Add an invariant comment above `Server`; the single-file install story (`server/install.sh` copies one file) limits splitting.
 
-**Concurrent `hello` messages can orphan an ffmpeg (brief) - Verified:**
-- Symptoms: Two clients (or a client plus a stray connection) sending `hello` close together leave one ffmpeg running with no owner. It keeps the capture device and keeps streaming UDP to the first client's IP until the daemon restarts.
-- Files: `server/capture-streamd.py:235-249` (`stop_session`), `:285-307` (`start_session`)
-- Cause: `self.lock` is held only inside `stop_session` (`:238-242`) and around the final assignment (`:304-305`). Between them the coroutine awaits `stop_session` (`:299`), the `pre_start` hook (`:300`, up to 15 s timeout at `:230`) and `asyncio.to_thread(streamer.start)` (`:303`). A second `hello` passes through the same gap, both create a `Streamer`, and the second `self.session = (writer, streamer)` (`:305`) overwrites the first without stopping it. The first client's `handle` cleanup, `stop_session(owner=writer)` (`:259`), sees `self.session[0] is not owner` and returns (`:239`), so nothing ever stops it.
-- Workaround: Restart `capture-streamd`.
-- Fix approach: Hold one lock (or a per-server "starting" state) across the whole stop, hook, start and assign sequence, and run the `stop_session` body without releasing it. Stop any prior streamer found at assignment time.
+**Dead and unused state - From a review, not re-checked (`02-REVIEW.md` IN-04, `04-REVIEW.md` IN-06):**
+- `Streamer.buffer_peak` is written (`server/capture-streamd.py:518`) and never read in the code I read. `started_at` is set in `__init__` (`:283`), not in `start()`, so a slow start counts against `NO_FRAMES_TIMEOUT`. A `FrameSlot` is created when `pace = false` (`:289`) and unused.
 
-**`Streamer.start` is unguarded (brief) - Verified:**
-- Symptoms: If `subprocess.Popen` raises (ffmpeg not installed gives `FileNotFoundError`; `EAGAIN`; bad `pass_fds`), the exception escapes `start_session` and the client receives no `error` or `ok`. Its connection is torn down with an asyncio "Unhandled exception in client_connected_callback" traceback.
-- Files: `server/capture-streamd.py:110-130`, `:83` (socket created in `__init__`), `:111` (`os.pipe`)
-- Cause: `audio_r` and `audio_w` are created at `:111` and only `audio_w` is closed on the success path (`:124`). On failure both pipe fds leak. The UDP socket opened in `Streamer.__init__` (`:83`) is only closed by `stop()` (`:143`), which is never called for a streamer that did not get assigned. `post_stop` is skipped even though `pre_start` already ran (`:300`), so a hook that frees the card is not undone.
-- Fix approach: Wrap `Streamer(...)` + `start()` in try/except in `start_session`; on failure close both fds and the socket, run `post_stop`, and `send({"type": "error", ...})`.
+## Known Bugs and Behavioural Gaps
 
-**`hello` parsing accepts untyped input (brief) - Verified (probed with Python 3):**
-- Symptoms: Each of these raises inside the connection handler (traceback in the log, connection closed, no reply) instead of a protocol `error`:
-  - Non-object JSON such as `[1]` or `123`: `msg.get("type")` at `server/capture-streamd.py:276` raises `AttributeError`. `json.loads` accepts both.
-  - Bytes that are not UTF-8: `json.loads` raises `UnicodeDecodeError`, which is not a `JSONDecodeError` (`:273-275` only catches the latter).
-  - `"mode": [..]` or any unhashable value: `mode_name in modes` (`:294`) raises `TypeError`.
-  - `"video_port": null` / non-numeric: `int(msg.get("video_port", 47101))` at `:302` raises `TypeError`/`ValueError`.
-  - `"width": Infinity` (Python's json accepts it): `int(msg["width"])` in `custom_mode` (`:325`) raises `OverflowError`, which `:326` does not catch.
-- Port range: `int(...)` has no 1-65535 check. `sendto` to port `70000` or `-1` raises `OverflowError`, which is not an `OSError` (verified), so the `except OSError` at `:157` and `:210` does not catch it. The sender thread dies with a thread traceback while ffmpeg keeps running, and the stream is only reported as "no frames" by `check_frames` after 4 s. Port `0` raises `OSError` per packet, logged once per datagram at 60+ fps (`:158`).
-- Fix approach: Reject non-dict messages, catch `(ValueError, UnicodeDecodeError)` around `json.loads`, validate `mode` is a `str`, validate ports with `1 <= p <= 65535` and reply `error`. Widen `custom_mode`'s except to include `OverflowError`.
+**A takeover is possible from a client whose link dropped for 3 to 30 s - From a review, not re-checked (reasoned in code; `ConnectionMachine.swift` at HEAD matches the description):**
+- Symptoms: If client A's link is down longer than the server's `PING_TIMEOUT` (3 s, `server/capture-streamd.py:42`) the server drops A silently. If client B connects meanwhile, A's automatic reconnect (up to 30 s, `client/Sources/CaptureStream/ConnectionMachine.swift`) takes the stream back and B receives `stopped`. No loop: B does not reconnect.
+- Files: `client/Sources/CaptureStream/ConnectionMachine.swift` (reconnect window, `suspended`), `client/Sources/CaptureStream/StreamClient.swift`
+- Workaround: None needed in practice (single owner, LAN); B can connect again.
+- Fix approach: Decide the policy in one sentence in the machine's header comment (the comment documents only the suspension case); or have the server report "already owned" without evicting an active client (needs auth, see Security).
 
-**Client `VideoPipeline.reset` races with `handle` (brief) - Verified:**
-- Symptoms: Possible use of an invalidated `VTDecompressionSession`, torn `partials` dictionary access (crash), or a stale `lastShown` after a reset.
-- Files: `client/Sources/CaptureStream/VideoPipeline.swift:75-86` (`reset`), `:89-112` (`handle`), `:146-168` (`decodeAndShow`)
-- Cause: `StreamClient` is `@MainActor`, so `video.reset(...)` (`StreamClient.swift:179`) runs on the main thread. `handle` runs on the `"video"` `DispatchQueue` created in `UDPReceiver.swift:35`. Both touch `partials`, `lastShown`, `session`, `size`, `hardwareFailures` and `useSoftwareDecoder` with no lock (only `PictureState` is behind `state`, `:37`). `reset` calls `VTDecompressionSessionInvalidate(session)` (`:81`) while `decodeAndShow` may be calling `VTDecompressionSessionDecodeFrame` on it (`:154`). The receivers are already live when `ok` arrives (`StreamClient.swift:45-48` start before the TCP connection is ready), so packets are in flight at reset time.
-- Related: the VT output closure (`:155-167`) mutates `hardwareFailures` and `useSoftwareDecoder` on a third thread (VideoToolbox's callback queue), and `present` (`:179`) and `show` (`:257`) can then run on the GPU completion thread (`:188-191`).
-- Fix approach: Make `VideoPipeline` own a serial queue; have `reset` and `handle` both `queue.async`/`sync` onto it, and have the VT and upscaler callbacks hop back to it before touching state.
+**A `hello` flood from one connection churns ffmpeg (review WR-06) - Verified in code:**
+- Symptoms: Every valid `hello` runs a full stop, `post_stop`, `pre_start`, and ffmpeg start (`server/capture-streamd.py:870-876` calling `_start_transition` at `:707-745`). There is no check for a `hello` that repeats the owner's current mode and ports and no per-connection interval or connection cap.
+- Impact: One LAN client can keep the transition lock busy and starve other clients' `hello`, `bye` and cleanup. A takeover by any LAN client was already possible (see Security), so this adds denial of service, not new access.
+- Fix approach: Ignore (re-ack) a `hello` from the current owner with identical parameters; add a minimum interval between hellos per connection; cap control connections.
 
-**Any packet from any host can freeze the stream - Verified:**
-- Symptoms: One UDP datagram to the client's video port with a valid `"CV"` header, `count = 1` and `frame_id = 0xFFFFFFFF` completes immediately and sets `lastShown` to that value (`VideoPipeline.swift:107`). Every genuine frame after that fails `packet.frameID > lastShown` (`:91`) and is discarded until the next `ok`/`reset`.
-- Files: `client/Sources/CaptureStream/UDPReceiver.swift:41` (`recv`, source address discarded), `client/Sources/CaptureStream/Protocol.swift:29-38`, `VideoPipeline.swift:89-107`
-- Fix approach: See Security. At minimum, bound how far `frameID` may jump ahead of `lastShown`, and `connect()` the UDP socket to the server IP so the kernel filters senders.
+**Process-group pid-reuse window when killing ffmpeg (review WR-07) - Verified in code (the race itself is reasoned):**
+- Symptoms: In `Streamer._terminate` (`server/capture-streamd.py:367-387`), `p.poll()` at `:372` returns `None` while `wait_exit` (`:409-414`) is blocked in `self.proc.wait()` on another thread, so `os.killpg(p.pid, SIGTERM)` at `:374` can run after the waiter reaped the process. If the pid is reused in that window, the signal reaches an unrelated process group.
+- Impact: Microsecond window, wrong-target signal. Never observed.
+- Fix approach: Have the waiter set a flag (or have `_terminate` check `p.returncode`) before signalling, or make one thread the only reaper.
 
-**Warning banner never clears - Verified:**
-- Symptoms: After the server reports `no frames from the capture card`, the red banner stays on screen even after frames resume.
-- Files: `client/Sources/CaptureStream/StreamClient.swift:191-192` (sets `warning`), `:39` (only `connect()` resets it to `nil`), `client/Sources/CaptureStream/Views.swift:56-58`
-- Fix approach: Clear `warning` when a frame is shown (stats `fps > 0` in `tick`) or when the server stops sending the error.
+**`Streamer.wait_exit` can outlive an unkillable ffmpeg - Verified in code:**
+- Symptoms: `self.proc.wait()` at `server/capture-streamd.py:411` has no timeout. It runs on a worker thread outside the lock (`:771`), so it cannot block transitions. `_terminate` abandons a child after `KILL_WAIT` (`:385-387`), but the waiter thread then lingers.
+- Impact: Only with a process stuck in an uninterruptible kernel call (a yanked USB capture device). A leaked thread and a delayed interpreter exit; a second signal forces `os._exit(1)` (`:985-989`).
+- Fix approach: Accept, or give the waiter a bounded poll loop.
 
-**`post_stop` is skipped when the service is stopped - Verified:**
-- Symptoms: `systemctl --user stop capture-streamd` (SIGTERM) ends the daemon without running `post_stop`, so a hook that hands the card back to another program does not run.
-- Files: `server/capture-streamd.py:339-360` (only `KeyboardInterrupt`/SIGINT is handled; `signal` is imported only for `killpg` at `:135,139`), `server/capture-streamd.service`
-- Fix approach: Install a SIGTERM handler with `loop.add_signal_handler` that stops the active session (including `post_stop`) before exit.
+**`check_frames` runs only when a ping arrives - Verified in code:**
+- Symptoms: The "no frames from the capture card" error (`server/capture-streamd.py:880-889`) is sent from the ping handler (`:869`), once per ping (about once a second) for as long as the card stays silent. A dead ffmpeg is handled by the supervisor (`:755-799`), but a live, silent ffmpeg is only reported, never restarted.
+- Impact: A frozen card sits "streaming" with a repeated warning; the client banner clears after frames resume or 5 s (`ConnectionMachine.warningLifetime`). A failing `sendto` also reports "no frames" because `last_frame_time` is only updated on a successful send (`:431-433`; From a review: `02-REVIEW.md` IN-01), which is a misleading message for a network error.
+- Fix approach: Update `last_frame_time` when a frame is read; optionally restart ffmpeg after a longer silence.
 
-**Client main-thread ping timer may stall during UI tracking - Not reproduced:**
-- Files: `client/Sources/CaptureStream/StreamClient.swift:119` (`Timer.scheduledTimer`, default run-loop mode), `server/capture-streamd.py:36,266` (`PING_TIMEOUT = 3.0`)
-- Risk: Timers in the default mode do not fire while AppKit is in an event-tracking mode (open menu, live resize). If that lasts more than 3 s the server drops the session as "stopped pinging". Not reproduced.
-- Fix approach: Add the timer to `.common` modes, or send pings from a `DispatchSourceTimer`.
+**Audio gap counter counts reordered packets as gaps - Verified in code:**
+- Symptoms: `client/Sources/CaptureStream/AudioPlayer.swift:70` uses `packet.sequence &- last > 1` (unsigned), so a reordered or duplicate packet wraps to a huge value and is counted as a gap, and `lastSequence` moves backwards (`:73`). Reordered packets are still written to the ring (no sequence check).
+- Impact: The `gaps` figure in the overlay and `--log-stats` is overstated on a reordering network; audio itself is unaffected beyond the misplaced packet.
+- Fix approach: Use a signed difference and ignore a negative one.
+
+**Clock offset in the stats stays at the best round trip of the session - Verified in code:**
+- Symptoms: `client/Sources/CaptureStream/StreamClient.swift:313-315` replaces the offset only when `rtt <= bestRTT` (reset per session at `:186`). Drift of the two clocks over a long session accumulates in the shown delay. Before the first pong the offset is 0.
+- Impact: Display and `--log-stats` only; playback is unaffected. Also the reason the Phase 3 loopback delay figure moved (see Performance).
+- Fix approach: Age `bestRTT` (for example let it relax slowly) or use a median of recent low-RTT samples.
+
+**Reported video delay reads 1 to 2 ms higher than before Phase 3 on loopback - From a review, not re-checked (explained from code, not proven):**
+- `03-REVIEW.md` and `03-VERIFICATION.md`: the pong arrival stamp moved from after a main-actor hop to the receive callback, which changes the clock-offset estimate by about half the old hop. Nobody measured it; no queue was found on the video path. Settling it needs a run with the old and new builds (`client/scripts/delay-compare.sh`, which now also prints a per-round sign count).
+
+**`ControllerLink` requests have no timeout - Verified in code:**
+- Symptoms: `request(...)` (`client/Sources/CaptureStream/ControllerLink.swift:213-218`) stores the reply closure in `replies` and nothing expires it; only `tearDown` clears `replies` (`:86`). If Control4Free never answers `status` or `claim` (`:140-165`), the link stays in its connecting state while the data channels remain open, so `.closed` never fires and no reconnect is scheduled.
+- Impact: Controller input silently never starts; stream is unaffected.
+- Fix approach: Time out each request (3 s) and call `scheduleReconnect`.
+
+**`postOffer` hand-builds HTTP - Verified in code:**
+- Symptoms: `client/Sources/CaptureStream/WebRTCBridge.swift:143-203` writes a raw HTTP/1.1 request, reads until the connection closes, requires `HTTP 200` and a body starting with `v=0` (`:201`), and times out at 5 s (`:189`). A server that keeps the connection open or chunks the body would fail the offer.
+- Impact: Controller feature only, tied to one third-party service (Control4Free, port 4264, `ControllerLink.swift`). Not tested (`ControllerLink`/`WebRTCBridge` need a PS4 or a fake peer; `LinkTests.swift` covers 2 cases only).
+- Fix approach: Accept; if Control4Free changes, switch to `URLSession` with an ATS exception for the IP.
 
 ## Security Considerations
 
-**No authentication anywhere (brief) - Verified:**
-- Risk: Any host that can reach TCP 47100 can start or take over a stream. `hello` from a new client calls `stop_session(replaced_by=writer)` (`server/capture-streamd.py:299`), which evicts the active viewer with `"another client connected"` (`:247`). The default bind is `0.0.0.0` (`:42`, `server/config.example.toml:4`). `README.md` states "the server has no authentication, so don't expose its ports to the internet."
-- Files: `server/capture-streamd.py:251-307`
-- Current mitigation: Documentation only; LAN deployment assumed.
-- Recommendations: Support a shared secret in `hello` (compare with `hmac.compare_digest`) and refuse to evict an active session without it. Document `listen = "<LAN IP>"` or a firewall rule as the minimum. Add a limit on concurrent connections.
+All Security items were deliberately deferred to v2 (`.planning/REQUIREMENTS.md`). The README states the server has no authentication and its ports must not be exposed to the internet.
 
-**Each `hello` runs configured shell hooks - Verified:**
-- Risk: `run_hook` uses `asyncio.create_subprocess_shell(command)` (`server/capture-streamd.py:228`). The command comes from the server config only, not the client, so it is not client-injectable. But any unauthenticated `hello` triggers `post_stop` for the evicted session and `pre_start` (`:243-244,299-300`), up to 15 s each. Repeated hellos repeatedly invoke the hooks. On timeout `proc.kill()` (`:232`) kills only the shell, not its children, and the process is not awaited.
-- Recommendations: Rate-limit hellos; start hooks in their own session and `killpg` on timeout, then `await proc.wait()`.
+**No authentication (SEC-01) - Verified in code:**
+- Risk: Any host that can reach TCP 47100 can start or take over a stream. `hello` replaces the active session (`server/capture-streamd.py:713` stops the old one, `:743-744` tells it "another client connected"). Default bind is `0.0.0.0` (`:63`, `server/config.example.toml`).
+- Files: `server/capture-streamd.py:707-745,845-878`
+- Current mitigation: LAN deployment assumed; documentation only. Bounded control writes (`SEND_TIMEOUT`, `:50,941-960`), a 3 s ping timeout, a line-size limit (`:853-856`) and hello validation (`parse_hello`, `:905-929`) limit what a stranger can break, not who can connect.
+- Recommendations: A shared token in `hello` compared with `hmac.compare_digest`; refuse to evict an active session without it; document `listen = "<LAN IP>"`.
 
-**UDP receivers accept packets from any sender (brief) - Verified:**
-- Risk: `recv` (not `recvfrom`) on a socket bound to `INADDR_ANY` with no `connect` (`client/Sources/CaptureStream/UDPReceiver.swift:22,41`). Any host on the network can inject video or audio, freeze the stream (see Known Bugs), or exhaust memory (below). Audio injection plays attacker PCM (`AudioPlayer.swift:64-90`).
-- Recommendations: Resolve the server address, `connect()` the UDP socket to it (the kernel then drops other senders), or compare `recvfrom` source to the server IP.
+**Client UDP ports accept packets from any sender (SEC-02) - Verified in code:**
+- Risk: `UDPReceiver` binds `INADDR_ANY` and uses `recv`, not `recvfrom`, with no `connect` (`client/Sources/CaptureStream/UDPReceiver.swift:22,41`). Any host can inject video or audio. The earlier freeze via one forged frame ID is fixed (`FrameAssembler`, restart and resync rules), but injected audio is played (`AudioPlayer.swift:64-90`) and injected frames can display.
+- Memory worst case from forged packets: about 45 MB resident, reachable with about 2,700 small packets. `FrameAssembler.swift:11-14` documents it (8 partials x 4096 slices x 1380 bytes = 45,219,840 bytes, one slice in every 12 makes pages resident; measured 44.96 MB in `04-REVIEW.md`). Bounded, not removed. Each forged first packet also costs a large zero-filled allocation on the video queue (From a review, not re-checked).
+- Recommendations: `connect()` the UDP socket to the server's IP after `ok` (the kernel then drops other senders) or compare a `recvfrom` source address.
 
-**Client memory growth from forged video headers - Verified:**
-- Risk: `Array(repeating: nil, count: packet.count)` (`client/Sources/CaptureStream/VideoPipeline.swift:93`) allocates up to 65535 slots per new `frameID`, and incomplete frames are kept in `partials` until a later frame completes (`:98,106`). A stream of unique frame ids with `count = 65535` grows memory without bound.
-- Fix approach: Cap `partials.count` (for example the newest 8 frames) and cap `packet.count` to a sane maximum (a 4096x4096 MJPEG frame is far below 65535 x 1380 bytes).
+**systemd unit has no hardening (SEC-03) - Verified in code:**
+- Files: `server/capture-streamd.service` has no `NoNewPrivileges`, `ProtectSystem`, `PrivateTmp` or similar.
+- Risk: A user unit, so blast radius is the user account; ffmpeg and hooks run with the same rights.
+- Recommendations: `NoNewPrivileges=yes`, `PrivateTmp=yes`, `ProtectHome=read-only` with the config dir allowed, keeping `/dev/video0` and the audio socket reachable. Cannot be verified without the owner's Linux box.
 
-**Unprivileged-service hardening absent - Verified:**
-- Files: `server/capture-streamd.service` has no `NoNewPrivileges`, `ProtectSystem`, `PrivateTmp` or similar. It is a user unit, so blast radius is limited to the user account; `ffmpeg` runs with the same rights.
-- Recommendations: Add `NoNewPrivileges=yes`, `ProtectHome=read-only` (with the config dir allowed) and `PrivateTmp=yes`, keeping device access to `/dev/video0` and the pulse socket.
+**Hook commands run through a shell on every `hello` - Verified in code:**
+- Risk: `run_hook` uses `asyncio.create_subprocess_shell(command, start_new_session=True)` (`server/capture-streamd.py:659`). The command comes from server config only, so a client cannot inject. A timed-out hook is killed with its whole group and reaped (`:662-671`; the real-process nested-hook test is in `02-VERIFICATION.md`, not re-run). Any unauthenticated `hello` still triggers `pre_start` and `post_stop` (up to 15 s each; `HOOK_TIMEOUT`, `:48`).
+- Recommendations: Covered by hello rate limiting and authentication above.
 
-**Client builds are ad-hoc signed - Verified:**
-- Files: `client/make-app.sh:15` (`codesign --sign -`). Users must bypass Gatekeeper (documented in `README.md`). Not a code risk, but there is no notarization path.
+**No notarisation (DIST-01) - Verified in code:**
+- Files: `client/make-app.sh:15` (`codesign --force --sign - --timestamp=none`). Builds are ad-hoc signed; users bypass Gatekeeper. No Developer ID path.
 
 ## Performance Bottlenecks
 
-**A frame is sent as a burst of unpaced datagrams (brief) - Verified:**
-- Problem: `_send_frame` (`server/capture-streamd.py:149-161`) loops `sendto` over `ceil(len(frame) / 1380)` slices (`VIDEO_PAYLOAD = 1400 - 20`, `:33`) back to back with no pacing. A 1080p MJPEG frame of about 140 KB is roughly 100 datagrams in one burst; the README quotes 35-145 Mbps.
-- Cause: Bursts overflow switch/Wi-Fi queues and the client receive buffer, set to `1 << 20` for video (`StreamClient.swift:45`) and capped by the kernel. Any lost slice drops the whole frame (`VideoPipeline.swift:97,105`). The server sets a 4 MiB `SO_SNDBUF` (`:84`).
-- Improvement path: Spread slices across a fraction of the frame interval (for example `time.sleep` in 1-2 ms steps in the sender thread, or pace in groups), and add optional forward error correction for the last slices. Measure with `tools/probe.py` incomplete-frame counts.
+**Pacing adds delay by design, and its Wi-Fi benefit is unmeasured - Verified in code (delay) and From a review (benefit):**
+- Problem: With `pace = true` (default, `server/capture-streamd.py:69`) each frame's datagrams are spread over `pace_fraction` of the frame interval, default 0.25 (`:70`), so a frame arrives up to a quarter of a frame interval later (about 4 ms at 60 fps). The recorded loopback comparison was 2 ms off vs 6 ms on, difference 4 ms (`04-UAT.md`, From a review, not re-checked).
+- Cause: Pacing exists to avoid burst loss on Wi-Fi. Loopback has no loss mechanism, so it cannot show a benefit. Whether pacing lowers loss on a real Wi-Fi link with a real capture card has not been measured; `.planning/phases/04-wi-fi-stream-quality/04-VERIFICATION.md` leaves the phase on this owner measurement (04-UAT item 1).
+- Improvement path: Owner runs the 04-UAT procedure on the real link with `pace = true` and `pace = false`, comparing delay and loss. Switch the default off if there is no benefit. Also record the server stop line ("N dropped by the pacer") each run.
 
-**`Upscaler.upscale` has no cap on frames in flight (brief) - Verified:**
-- Problem: Each call builds and commits a new command buffer (`client/Sources/CaptureStream/Upscaler.swift:77,118`) and returns immediately. Nothing counts or limits outstanding buffers; there is no semaphore, and `CVPixelBufferPool`s are created without a maximum count (`:183-191`). If the GPU falls behind (for example 4K output on a busy GPU), frames queue up, adding latency and memory. This contradicts the pipeline's no-queue design stated at `VideoPipeline.swift:8-10`. Frames are also not dropped when stale.
-- Fix approach: Add a `DispatchSemaphore(value: 2)` signalled in `addCompletedHandler`; on `wait(timeout: .now())` failure return `false` so the pipeline shows or drops the frame immediately. Set `kCVPixelBufferPoolMinimumBufferCountKey`/an allocation threshold.
+**Pacer start-up drops and "incomplete" wording - From a review, not re-checked:**
+- The probe's old "incomplete" included frames the pacer dropped whole; `tools/probe.py` now separates `incomplete` from `missing` (`tools/probe.py:11-12,28-40,131`). `04-UAT.md` shows 14 to 21 start-up drops on loopback with pacing on (`pace=false`: 0). README says `incomplete` is a subset of `dropped`; `04-REVIEW.md` IN-03 notes it is only normally so (counter restarts and evicted forged partials add to `incomplete` only; `FrameAssembler.swift`, re-check README wording).
+- With jittery sources the "rest of the old frame goes out at once" rule can bypass pacing on most frames, and the owner is not told how often (`04-REVIEW.md` IN-02; behaviour at `server/capture-streamd.py:444-461`, Verified in code). Group deadlines are absolute, so a late wake is followed by back-to-back sends (IN-01). Fix: count early finishes in the stop line.
 
-**Video splitter rescans the whole buffer per read - Verified:**
-- Problem: In `_video_loop` (`server/capture-streamd.py:163-191`) every 256 KiB read re-runs `buf.find(EOI, 3)` and `buf.find(SOI, 3)` from the start of the buffer, and `del buf[:frame_end]` copies the remainder. For a frame spanning several reads the scan is repeated. At 60 fps and 1080p the cost is modest but runs on the single sender thread in the GIL, in competition with `_audio_loop`.
-- Improvement path: Remember the scan offset between reads; use a `memoryview`.
+**Pacer CPU cost - From a review, not re-checked:**
+- `PACE_SPIN = 0.00005` (`server/capture-streamd.py:60`) bounds the busy-yield spin; `_wait_until` now clears a stale wake (`:444-461`, `FrameSlot.clear_stale_wake` `:237`). The recorded loopback CPU figures are noise-level (+1.4 percent at 720p60, -1.6 percent at 1080p60, `04-UAT.md`); the cost on the Linux box is unmeasured.
 
-**Software JPEG fallback allocates per frame - Verified:**
-- Files: `client/Sources/CaptureStream/VideoPipeline.swift:236-255` (`softwareDecode` creates a new `CVPixelBuffer` and `CGContext` per frame), `:160-162` (switches permanently after 3 consecutive hardware failures)
-- Impact: Cards whose JPEGs the hardware decoder rejects run on the CPU path at full frame rate with no buffer reuse.
-- Fix approach: Use a `CVPixelBufferPool`.
+**Video splitter rescans the buffer per read - Verified in code:**
+- Problem: `split_frames` (`server/capture-streamd.py:150-170`) calls `buf.find(EOI, 3)` and `buf.find(SOI, 3)` from the start of the remaining buffer after each 256 KiB read (`:514`), and `del buf[:frame_end]` copies the rest. For a frame spanning several reads the scan repeats.
+- Impact: Modest at 1080p60; runs on the reader thread under the GIL alongside the audio and pacer threads. Not profiled on the real box.
+- Improvement path: Remember the scan offset between reads.
+
+**Software JPEG fallback allocates per frame - Verified in code:**
+- Files: `client/Sources/CaptureStream/VideoPipeline.swift:291-310` (`softwareDecode` creates a new `CVPixelBuffer` and `CGContext` every frame); the fallback is entered after 3 consecutive hardware failures (`:186-196`, switch to software).
+- Impact: A card whose JPEGs the hardware decoder rejects runs on the CPU at full frame rate with no buffer reuse.
+- Fix approach: A `CVPixelBufferPool`.
+
+**Audio render callback shares a lock with the network thread (WIFI-07) - Verified in code:**
+- Files: `client/Sources/CaptureStream/AudioPlayer.swift:96` (`render` takes `os_unfair_lock`), `:68` (`handle` takes the same lock on the audio receive queue).
+- Impact: A real-time thread can wait on the network thread for the length of one packet copy. No glitch is recorded, but this is the classic cause of one; the lock is held for 5 ms of samples at most. Deferred to v2.
+- Fix approach: A lock-free single-producer, single-consumer ring.
 
 ## Fragile Areas
 
-**`StreamClient` has no pong watchdog and no reconnect (brief) - Verified:**
-- Files: `client/Sources/CaptureStream/StreamClient.swift:133-149` (`tick` only sends `ping`), `:182-190` (`pong` only updates the clock offset), `:123-127` (any `.failed`/`.waiting` calls `fail`)
-- Why fragile: If the server host stalls or the network drops without a TCP reset, the UI stays on `.streaming` with a frozen last frame until TCP gives up. There is no timer for "no pong in N seconds" and no "no video in N seconds" check. Any failure ends in `.failed` and the user must reconnect by hand; `.waiting` (a transient state in Network.framework) fails immediately. Contrast with `ControllerLink`, which has `scheduleReconnect` (`ControllerLink.swift:92-103`).
-- Safe modification: Record the time of the last `pong` and the last shown frame; in `tick` fail or reconnect if both exceed a threshold (for example 3 s). Treat `.waiting` as a grace period.
+**Frame boundary detection assumes MJPEG framing - Verified in code:**
+- Files: `server/capture-streamd.py:150-170,507-533`
+- Why fragile: Frames are split on `FF D8` and `FF D9` byte scans; the comment at `:508-509` asserts EOI cannot occur inside JPEG data. Cards that embed thumbnails (an inner JPEG) could split early. Not seen with any card; `server/tests/test_split_frames.py` uses synthetic data, no sample card captures.
+- Safe modification: Add real capture samples as fixtures before changing the splitter. A 16 MiB buffer cap clears a stream with no boundary (`MAX_FRAME_BUFFER`, `:47,525-528`).
 
-**`partials` is pruned only when a later frame completes (brief) - Verified:**
-- Files: `client/Sources/CaptureStream/VideoPipeline.swift:20,92-106`
-- Why fragile: The only removal paths are `reset` and a frame completing (`:104-106`). Under heavy loss, where no frame completes, `partials` grows by one entry per `frameID` of buffered `Data` slices. Frames that stop partway when the server stops also stay until the next `reset`. Combined with the forged-header case above, there is no upper bound.
-- Safe modification: Evict by age or by count at insertion (`:98`), not only at completion.
+**Audio clock drift - Verified in code:**
+- Files: `client/Sources/CaptureStream/AudioPlayer.swift:84-89,96-112`
+- Why fragile: The server's capture clock and the Mac's output clock are not locked and there is no resampling. Drift is absorbed by skipping audio when more than the 60 ms bound is buffered (`:84-89`) or re-priming when the ring runs dry (`:110`). Each causes an audible glitch. The `skips` stat counts them.
+- Safe modification: Light resampling is the long-term fix; changing the bounds alters delay.
 
-**Server `check_frames` runs only when a ping arrives - Verified:**
-- Files: `server/capture-streamd.py:277-279,309-319`
-- Why fragile: Error reporting is coupled to the client's ping, and it re-sends the same error every second while the condition holds. If ffmpeg dies, the session object remains in `self.session` until the client disconnects; the server does not restart ffmpeg or stop the session.
-- Safe modification: Add a server-side watcher task that ends a dead session (and runs `post_stop`) and sends the error once.
+**Real capture-card behaviour - Not exercised:**
+- Files: `server/capture-streamd.py` (`Streamer._inputs`, `_command`, `:301-327`)
+- Why fragile: The card path (`-f v4l2 -input_format mjpeg`, `-f pulse`, `-c:v copy`) differs from the `--demo` path (`testsrc2`, `mjpeg` re-encode). Tests cover the demo path and a fake ffmpeg. ffmpeg's version and options (`-fflags nobuffer`, `-flush_packets`) are not pinned or version-checked. Only the owner can verify this on the Linux box.
 
-**ffmpeg input assumes MJPEG framing - Verified:**
-- Files: `server/capture-streamd.py:163-191`
-- Why fragile: Frames are split on `FF D8 FF` / `FF D9` byte scans. The comment at `:164-165` asserts EOI "can't occur inside JPEG data"; cards that embed other JPEG streams (thumbnails) would split frames early. Not observed with any card in the repo; there is no test with sample card output.
-- Safe modification: Add sample captures as fixtures when the splitter gets tests.
+**IPv4 only - Verified in code:**
+- Files: `server/capture-streamd.py:276` (`AF_INET` sender socket), `client/Sources/CaptureStream/UDPReceiver.swift:11,22`
+- Limit: `validate_config` accepts any string for `listen` (`:101-103`), so `listen = "::"` starts, but an IPv6 `peer_ip` then makes every `sendmsg` fail (logged once per stream through `_warn_once`) while the control connection stays up. Fix: reject non-IPv4 `listen` values, or use a dual-stack socket.
 
-**Audio clock drift and out-of-order detection - Verified in code:**
-- Files: `client/Sources/CaptureStream/AudioPlayer.swift:70-71,84-89,98-111`
-- Why fragile: The server's pulse clock and the Mac's output clock are not locked; there is no resampling. Drift is corrected only by skipping audio when more than 60 ms is buffered (`:84-89`) or re-priming when dry (`:110`), each producing an audible glitch. The gap check `packet.sequence &- last > 1` (`:70`) also counts a reordered or duplicate packet as a gap (the unsigned difference wraps to a huge value) and moves `lastSequence` backwards (`:73`).
-- Safe modification: Use signed difference for sequence comparison; consider light resampling for drift.
+**Client fixed ports - Verified in code:**
+- Files: `client/Sources/CaptureStream/Protocol.swift:7-8`, `UDPReceiver.swift:14` (`SO_REUSEADDR`)
+- Limit: Video and audio ports are constants; two app instances on one Mac collide on bind (reported as a failure by `StreamClient`). Only one session per server (single `Server.session`, by design: one card).
 
-**Upscaled frames can display out of order relative to direct frames - Verified in code:**
-- Files: `client/Sources/CaptureStream/VideoPipeline.swift:179-214`
-- Why fragile: Upscaled frames are shown from the GPU completion handler (`:188-191`); when `upscale` returns `false` the same call shows the raw frame immediately (`:212`). A frame that falls back can appear before an earlier frame still on the GPU, then be overwritten by it. Samples are marked `DisplayImmediately` (`:268,292-298`), so the layer does not reorder.
+**Test fragility - From a review, not re-checked (`02-REVIEW.md` IN-03, `04-REVIEW.md` IN-04):**
+- Some server tests assert on every child of the test process (`os.waitpid(-1, WNOHANG)`), rely on `sleep` for negative assertions, or pick a free port and close it before the server binds. `server/tests/pace_evidence.py` can orphan ffmpeg on its fallback kill path and its pass bands were tuned on one machine. Small flake risks on a loaded runner; the owner reruns of `pace_evidence.py` are the only users.
 
-**ControllerLink requests have no timeout - Verified:**
-- Files: `client/Sources/CaptureStream/ControllerLink.swift:35,146,213-218`
-- Why fragile: `replies[id]` is cleared only in `tearDown` or when the reply arrives. If the PS4 never answers `status` or `claim`, the link stays in `.connecting` forever; the data channels staying open means `.closed` never fires and no reconnect occurs.
-- Safe modification: Time out requests (for example 3 s) and call `scheduleReconnect`.
-
-**Clock offset stats are sticky - Verified:**
-- Files: `client/Sources/CaptureStream/StreamClient.swift:31,182-190`, `client/Sources/CaptureStream/StreamStats.swift:18,71-73`
-- Why fragile: The offset is only replaced by a round trip at or below the best seen (`rtt <= bestRTT`, never relaxed), so clock drift over a long session accumulates in the shown delay. Until the first pong the offset is `0`, so the first delay samples are meaningless. Display only; does not affect playback.
+**ThreadSanitizer CI step on an older toolchain - From a review, not re-checked:**
+- `.github/workflows/ci.yml` runs `swift test --sanitize=thread` as a blocking step on `macos-15` (default Xcode 16.4). `03-VERIFICATION.md` records it passing on CI at its HEAD; the local runs used a newer toolchain. CI runner images are retired periodically; the comment in `ci.yml` names the fallback Xcode.
 
 ## Scaling Limits
 
-**One session per server - Verified:**
-- Current capacity: A single `self.session` (`server/capture-streamd.py:220`). A second client replaces the first by design. A capture card cannot be opened twice, so this is inherent.
-- Limit: No spectating or multiple viewers; any `hello` evicts the viewer.
-- Scaling path: Fan out one ffmpeg to several UDP destinations (needs a per-client port list in `Streamer`).
+**One session per server - Verified in code:**
+- Current capacity: a single `Server.session` (`server/capture-streamd.py:636`); a second client replaces the first. A capture card cannot be opened twice, so this is inherent.
+- Scaling path: Fan out one ffmpeg to several UDP destinations (a per-client address list in `Streamer`). Not planned.
 
-**Fixed client ports - Verified:**
-- Files: `client/Sources/CaptureStream/Protocol.swift:7-8`, `UDPReceiver.swift:14` (`SO_REUSEADDR`)
-- Limit: Video and audio ports are constants. Two app instances on one Mac collide on bind (`StreamClient.swift:52-53` reports it).
-
-**IPv4 only - Verified:**
-- Files: `server/capture-streamd.py:83` (`AF_INET`), `client/Sources/CaptureStream/UDPReceiver.swift:11,22`
-- Limit: Setting `listen = "::"` would produce IPv6 `peer_ip` values that the `AF_INET` sender cannot use (`sendto` raises `OSError`/`gaierror`, logged per packet).
+**No loss recovery for video (WIFI-06) - Verified in code:**
+- Files: `client/Sources/CaptureStream/FrameAssembler.swift` (drop-on-loss), `server/capture-streamd.py` (`MAX_DATAGRAM = 1400`, no FEC or retransmit).
+- Limit: A lost slice drops the whole frame. Pacing reduces burst loss but cannot recover a loss. FEC or retransmit needs wire format v2, which would be the first real use of the unchecked version byte (see Tech Debt).
 
 ## Dependencies at Risk
 
-**External binaries and services - Verified:**
-- `ffmpeg` with `v4l2` and `pulse` inputs is an unpinned runtime dependency (`server/capture-streamd.py:102-108`, check at `server/install.sh:8`). Option behaviour (`-fflags nobuffer`, `-flush_packets`) varies by version; there is no version check.
-- The controller feature depends on a third-party GPL service (Control4Free) and its undocumented-here protocol on port 4264 (`ControllerLink.swift:4-5,18`; `WebRTCBridge.swift:143-203` hand-builds HTTP). The HTTP response parser reads until the connection closes and requires a `v=0` prefix (`:194-201`); a server that keeps the connection open past the 5 s timeout (`:189-191`) fails the offer.
-- Client requires macOS 14 and MetalFX support (`client/Package.swift:6`, `Upscaler.swift:38-40`); unsupported Macs get `not supported on this Mac` (`VideoPipeline.swift:69`).
+**External binaries and services - Verified in code:**
+- `ffmpeg` with `v4l2`, `pulse` and `lavfi` inputs is an unpinned system dependency (`server/capture-streamd.py` `_command`, check in `server/install.sh:8`). No version check.
+- The controller feature depends on a third-party service (Control4Free) and its protocol on port 4264 (`client/Sources/CaptureStream/ControllerLink.swift`, `WebRTCBridge.swift`); WebRTC runs in a hidden `WKWebView` (`WebRTCBridge.swift`).
+- Client needs macOS 14 and, for upscaling, MetalFX (`client/Package.swift`, `Upscaler.swift`); unsupported Macs get no upscaling, not a crash.
+- CI action versions and runner images (`.github/workflows/ci.yml`: `actions/checkout@v7`, `actions/setup-python@v7`, `macos-15`, `ubuntu-24.04`) need periodic updates; CLAUDE.md records that `macos-14` was retired.
 
 ## Missing Critical Features
 
-**Reconnect and resilience (client) - Verified:** see "no pong watchdog and no reconnect" above. Blocks unattended or flaky Wi-Fi use.
+**Authentication and sender filtering** - see Security (SEC-01, SEC-02). Blocks use on any network that is not trusted.
 
-**Server-side session supervision - Verified:** nothing restarts ffmpeg or tells the client to reconnect after the card is replugged (`server/capture-streamd.py:309-319` only reports it).
+**Notarised distribution** - see Security (DIST-01). Blocks installation without a Gatekeeper bypass.
 
-**Retransmission / loss recovery for video - Verified:** a lost slice drops the frame (`VideoPipeline.swift:97,105`); there is no FEC or NACK and no sender-side adaptation to loss.
+**Wi-Fi proof** - the end-to-end claim "a 1080p frame survives a Wi-Fi link" is unproven until the owner's 04-UAT run; see Performance.
 
 ## Test Coverage Gaps
 
-**Everything is untested - Verified (no test files, no CI):**
-- Frame reassembly and drop accounting: `client/Sources/CaptureStream/VideoPipeline.swift:89-112`. Priority: High (concurrency, memory, spoofing issues above).
-- `hello` handling, `custom_mode`, hook and stop/start ordering: `server/capture-streamd.py:235-331`. Priority: High (the race and the unguarded start).
-- JPEG splitter `_video_loop`: `server/capture-streamd.py:163-191`. Priority: Medium.
-- Audio ring buffer and gap counting: `client/Sources/CaptureStream/AudioPlayer.swift`. Priority: Medium.
-- `ControllerLink` claim/reconnect logic: `client/Sources/CaptureStream/ControllerLink.swift`. Priority: Low (needs a PS4 or a fake peer).
-- Cross-language wire compatibility (Python vs Swift): `server/capture-streamd.py:29-34` vs `client/Sources/CaptureStream/Protocol.swift`. Priority: High.
+**Real hardware and network - Not exercised:**
+- What's not tested: v4l2 capture, PulseAudio/PipeWire, a Wi-Fi link, packet loss at all (WIFI-08, a demo source that drops a set share of packets, is deferred to v2).
+- Files: `server/capture-streamd.py` (`Streamer._inputs`, `_command`), `client/Sources/CaptureStream/FrameAssembler.swift`
+- Risk: Loss handling is tested with synthetic packet streams only.
+- Priority: High for the product's goal, but only the owner can close it.
+
+**`StreamClient` shell, sleep/wake and the 3 s watchdog in real conditions - Not exercised:**
+- What's not tested: real `NWConnection`s under TSan; sleep and wake behaviour; a menu held open or a window being resized (verified by design from the code, not observed, `03-VERIFICATION.md`). Owner follow-ups are listed in `03-VERIFICATION.md`.
+- Files: `client/Sources/CaptureStream/StreamClient.swift`
+- Priority: Medium.
+
+**`ControllerLink` and `WebRTCBridge` - Mostly not exercised:**
+- Files: `client/Sources/CaptureStream/ControllerLink.swift`, `ControllerInput.swift`, `WebRTCBridge.swift`; `client/Tests/CaptureStreamTests/LinkTests.swift` has two tests.
+- Priority: Low (optional feature, needs a PS4 and Control4Free).
+
+**Upscaler on real GPUs - From a review, not re-checked:**
+- The in-flight gate is tested through `InFlightCounter` and a seam in `VideoPipeline`, not through `Upscaler.upscale` itself (`03-REVIEW.md` IN-06; `client/Tests/CaptureStreamTests/UpscalerGateTests.swift`). No test on a loaded GPU.
+- Priority: Low.
+
+**Python 3.11 behaviour - Partially covered:**
+- CI runs the server tests on 3.11 and 3.13; local runs used 3.12 only. A 3.11-only asyncio detail (concurrent `drain()`) is handled by the per-writer lock in `send()` (`server/capture-streamd.py:938-960`), covered by `server/tests/test_send.py` (not re-run here).
+
+## Resolved since the earlier audit (checked in code, removed from the list)
+
+- Orphaned ffmpeg from concurrent `hello`: one transition lock, shielded transitions (`server/capture-streamd.py:690-745`).
+- Unguarded `Streamer.start`, pipe and socket leaks, skipped `post_stop` after a failed start: `start` cleans up on any exception (`:329-365`); `_start_transition` pairs `pre_start` with `post_stop` and replies with a fatal error (`:722-741`).
+- Untyped `hello` and port values: `parse_hello`, `valid_port`, non-object lines get an error reply (`:863-865,905-929`).
+- `post_stop` skipped on SIGTERM; no way to force a shutdown: signal handlers and a second-signal exit (`:985-993`).
+- Hook timeout killing only the shell: `start_new_session=True` and `killpg` (`:659-671`).
+- Startup config validation and `default_mode` check: `validate_config` (`:97-128`); the unit-file restart loop on a config error remains (above).
+- Unbounded splitter buffer, no ffmpeg supervision: 16 MiB cap, restarts with backoff and a fatal error after 3 in 60 s (`:47,51-52,755-808`).
+- Unpaced bursts: the pacer (`:199-253,444-490`), with failure recovery (`_end_after_pacer_failure`, `:492-505`) and a stale-wake fix (`:237-242`).
+- Client `VideoPipeline.reset` race, forged-frame freeze, unbounded `partials`: video state confined to one queue; `FrameAssembler` caps partials at 8 and slices at 4096, handles counter restart and wrap (`FrameAssembler.swift`).
+- No pong watchdog, no reconnect, timer stalls in menu tracking, no cancel while connecting, warning banner never clearing: `ConnectionMachine` and a private-queue timer in `StreamClient.swift`; `Views.swift:94` Cancel; warning lifetime in `ConnectionMachine.swift:61,155-162`.
+- Failed `VTDecompressionSessionDecodeFrame` freezing the picture: handled at `VideoPipeline.swift:177-196`.
+- Upscaler with no in-flight cap: gate with `isBusy` (`VideoPipeline.swift:241`).
+- No tests, no CI: server and client suites and `.github/workflows/ci.yml` exist.
 
 ---
 

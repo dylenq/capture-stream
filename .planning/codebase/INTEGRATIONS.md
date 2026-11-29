@@ -1,89 +1,85 @@
 ---
-last_mapped_commit: 88830dc4d94b660e01c61e5b40a5941a3bb0e533
+last_mapped_commit: 8bd1e3836211766a6f60a18f1e81322a568ec9dd
 last_mapped_at: 2026-11-29
 ---
 # External Integrations
 
 **Analysis Date:** 2026-11-29
 
-No cloud APIs, databases, auth providers or SaaS services are used. All integrations are local-network protocols between the server, the Mac app and (optionally) a PS4.
-
 ## APIs & External Services
 
-**Server <-> Mac app (project's own protocol):**
-- Control channel: TCP port 47100 (`control_port`), newline-delimited JSON, both directions
-  - Server: `Server.serve_client` in `server/capture-streamd.py`; client: `NWConnection` in `client/Sources/CaptureStream/StreamClient.swift`
-  - Messages: `hello` (mode, `video_port`, `audio_port`, custom `width`/`height`/`fps`), `ping`/`pong` (clock offset), `bye`; replies `ok`, `error`, `stopped`
-  - Liveness: server drops session after 3 s without ping (`PING_TIMEOUT`); one client at a time, a new `hello` replaces the old session
-- Video: UDP to client port 47101, header `"CV"` (20 bytes, big-endian) + JPEG slices, max datagram 1400 B
-- Audio: UDP to client port 47102, header `"CA"` (16 bytes) + 5 ms s16le 48 kHz stereo PCM
-- Wire constants must stay in sync across `server/capture-streamd.py`, `client/Sources/CaptureStream/Protocol.swift` and `tools/probe.py`
-- Auth: none (unauthenticated, LAN only; server binds `0.0.0.0` by default)
+**Media capture:**
+- ffmpeg (local subprocess) - capture and demo generation, spawned in its own process group by `Streamer` in `server/capture-streamd.py`.
+  - Inputs: `-f v4l2 -input_format mjpeg` on `video_device`, `-f pulse` on `audio_source`; demo uses `lavfi` (`testsrc2`, `sine`).
+  - Config: `video_device`, `audio_source`, `source` in `server/config.example.toml`.
 
-**Control4Free (optional PS4 controller link):**
-- Third-party GoldHEN payload on a jailbroken PS4 turning network input into virtual DualShock 4 (https://github.com/MoHadiShibli/Control4Free, protocol docs `docs/protocol.md` there)
-  - Client: `client/Sources/CaptureStream/ControllerLink.swift` (port `4264`), `WebRTCBridge.swift`
-  - Transport: HTTP `POST /rtc` with SDP offer over raw `NWConnection` (`postOffer` in `WebRTCBridge.swift`), then WebRTC data channels via hidden `WKWebView` (`RTCPeerConnection({iceServers: []})`, no STUN/TURN)
-  - Input: `GameController` framework (`ControllerInput.swift`); rumble and light bar returned over data channel
-  - Auth: none; user chosen on the PS4 "Who's using this controller?" screen
-  - Configured by `consoleHost` default or `--controller <PS4 IP>`
+**Game console control (optional):**
+- Control4Free on a PS4 - the client sends controller state and receives rumble and light-bar events.
+  - Protocol: `https://github.com/MoHadiShibli/Control4Free/blob/main/docs/protocol.md`.
+  - Client: `client/Sources/CaptureStream/ControllerLink.swift` (state machine), `ControllerInput.swift` (GameController to pad state), `WebRTCBridge.swift`.
+  - Transport: HTTP/1.1 POST of a WebRTC SDP offer to the console's `/rtc` (`postOffer`, raw `NWConnection` so App Transport Security does not apply to a plain-http IP), then WebRTC data channels in a hidden `WKWebView` with no ICE servers (LAN only).
+  - Auth: none. Target is the `consoleHost` setting or `--controller <ip>`.
 
-**ffmpeg (local subprocess):**
-- Spawned by `Streamer.start()` in `server/capture-streamd.py`; video to stdout pipe, audio over an inherited pipe fd; inputs `v4l2` + `pulse` (card mode) or `lavfi` (demo mode)
-
-**Hooks:**
-- `pre_start` / `post_stop` shell commands from config, run via `asyncio.create_subprocess_shell` with a 15 s timeout (`Server.run_hook`). Config-controlled, treat the config file as trusted.
+**Other:**
+- No cloud APIs, SDKs, analytics or telemetry. No outbound internet calls from the server or client.
 
 ## Data Storage
 
 **Databases:**
-- None
+- None.
 
 **File Storage:**
-- Local filesystem only: server config `~/.config/capture-stream/config.toml`; client prefs in macOS `UserDefaults`; `tools/probe.py --save-frame` writes one JPEG
+- Local filesystem only: server config `~/.config/capture-stream/config.toml`; client settings in `UserDefaults`.
 
 **Caching:**
-- None
+- None. Media is never persisted; the only buffers are the one-frame pacer slot (`server/capture-streamd.py`) and the bounded audio ring (`client/Sources/CaptureStream/AudioPlayer.swift`).
 
 ## Authentication & Identity
 
 **Auth Provider:**
-- None. No accounts, tokens or TLS. Control and media traffic is plaintext on the LAN; do not expose ports 47100-47102 to the internet.
+- None. The control port is unauthenticated; the server trusts any TCP peer on `listen`:`control_port` and sends media to that peer's IP. Intended for a trusted LAN.
+
+## Network Protocols (project-internal)
+
+- Control: TCP, default port 47100, newline-delimited JSON (`hello`, `ok`, `ping`/`pong`, `error`, `stopped`, `bye`); client ignores unknown message types. Handled by `Server` in `server/capture-streamd.py`, `StreamClient.swift` and `ConnectionMachine.swift` on the client, `tools/probe.py`.
+- Media: UDP, client ports 47101 (video) and 47102 (audio), fixed header version 1 (video 20 bytes `!2sBBIHHQ`, audio 16 bytes `!2sBBIQ`), datagrams at most 1400 bytes. The header is defined in `server/capture-streamd.py`, `client/Sources/CaptureStream/Protocol.swift` and `tools/probe.py`; golden bytes in `client/Tests/CaptureStreamTests/Fixtures/` guard drift.
+- Hooks: `pre_start` / `post_stop` shell commands from config run by the server (`HOOK_TIMEOUT = 15.0` s); the `hello` reply waits for `pre_start`.
 
 ## Monitoring & Observability
 
 **Error Tracking:**
-- None
+- None.
 
 **Logs:**
-- Server: Python `logging` to stderr (journald under systemd), `INFO` level, format `%(levelname)s %(message)s`
-- Client: `os` logger and `--log-stats` stdout stats line; in-app stats overlay (`StreamStats.swift`)
-- `tools/probe.py` reports fps, Mbps, frame loss and capture-to-receive delay
+- Server: Python `logging` to stderr, captured by journald under systemd (`journalctl --user -u capture-streamd`).
+- Client: `os` logging; `--show-stats` overlay and `--log-stats` stdout lines (`StreamStats.swift`) used by `client/scripts/delay-compare.sh` and `client/scripts/e2e-reconnect.sh`.
+- `tools/probe.py` reports loss, fps and delay from the receive side.
 
 ## CI/CD & Deployment
 
 **Hosting:**
-- GitHub repo `dylenq/capture-stream`; Mac app binaries via GitHub Releases; site via GitHub Pages from `docs/` (`docs/sitemap.xml`, `docs/robots.txt`)
-- Server deployed by `server/install.sh` as a systemd user service (`server/capture-streamd.service`)
+- Server: user-level systemd service on the owner's Linux box (`server/install.sh`).
+- Client: ad-hoc signed app bundle from `client/make-app.sh`, released via GitHub Releases.
+- Site: GitHub Pages from `docs/` (canonical `https://dylenq.github.io/capture-stream/`).
 
 **CI Pipeline:**
-- None detected
+- GitHub Actions, `.github/workflows/ci.yml`, on push to `main` and on pull requests. Server job (`ubuntu-24.04`, Python 3.11 and 3.13): compile check, `unittest` suite, ffmpeg install, `tools/smoke.sh` demo test. Client job (`macos-15`): release build, `swift test`, `swift test --sanitize=thread`. Read-only token (`contents: read`); no secrets used. No release or deploy automation.
 
 ## Environment Configuration
 
 **Required env vars:**
-- None. `install.sh` reads `$USER` and uses `~` paths only.
+- None for the app or server. Optional script variables are listed in `.planning/codebase/STACK.md`.
 
 **Secrets location:**
-- Not applicable; no secrets in the repo. Release signing is ad-hoc (`client/make-app.sh`); a Developer ID is only needed if sharing builds.
+- None in the repo. No `.env` files, no signing identity (ad-hoc signing only).
 
 ## Webhooks & Callbacks
 
 **Incoming:**
-- None
+- None.
 
 **Outgoing:**
-- None. The static site (`docs/index.html`) only links to GitHub; no analytics or third-party scripts detected (only JSON-LD structured data).
+- None (the `/rtc` POST to the console is a request/response call, not a webhook).
 
 ---
 

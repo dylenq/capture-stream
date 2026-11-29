@@ -43,6 +43,9 @@ A brownfield reliability milestone for a working low-delay streamer. Phases are 
   6. The loopback control-protocol tests (unknown mode, bad input, ping timeout, takeover, simultaneous `hello`, failed start) pass under `-X dev -W error`, and the port-validation and config tests from Phase 1 include the new cases
 
 **Plans**: TBD
+- [x] 02-01-PLAN.md
+- [x] 02-02-PLAN.md
+- [x] 02-03-PLAN.md
 
 ### Phase 3: Client reliability
 
@@ -81,6 +84,6 @@ Phases 2 and 3 touch different languages and files (`server/` vs `client/`) and 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 1. Test and CI foundations | 3/3 | Complete    | 2026-11-29 |
-| 2. Server reliability | 0/0 | Not started | - |
+| 2. Server reliability | 3/3 | In Progress | - |
 | 3. Client reliability | 0/0 | Not started | - |
 | 4. Wi-Fi stream quality | 0/0 | Not started | - |

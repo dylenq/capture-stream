@@ -4,6 +4,8 @@ import asyncio
 import threading
 import unittest
 
+from unittest import mock
+
 from control_harness import ControlTest, srv
 
 
@@ -95,6 +97,85 @@ class HelloTest(ControlTest):
             writer.close()
             await writer.wait_closed()
             gate.set()
+
+
+class HostileInputTest(ControlTest):
+    async def assert_ponged(self, client):
+        await client.send({"type": "ping", "t": 1})
+        self.assertEqual((await client.recv())["type"], "pong")
+
+    async def test_junk_lines_are_ignored(self):
+        c = await self.connect()
+        for line in (b"[1]\n", b"123\n", b"\xff\xfe\x80 not utf-8\n", b'{"x": 1}\n', b'{"type": 5}\n',
+                     b'{"type": ["hello"]}\n', b"not json\n", b"null\n"):
+            with self.subTest(line=line):
+                await c.raw(line)
+                await self.assert_ponged(c)
+
+    async def test_deeply_nested_json_is_ignored(self):
+        c = await self.connect()
+        await c.raw(b"[" * 5000 + b"\n")
+        await self.assert_ponged(c)
+
+    async def test_oversize_line_drops_only_that_client(self):
+        bad, good = await self.connect(), await self.connect()
+        self.assertEqual((await self.hello(bad))["type"], "ok")
+        await bad.raw(b"x" * 70000 + b"\n")
+        self.assertIsNone(await bad.recv())  # EOF
+        await self.eventually(lambda: self.server.session is None and self.hooks[-1:] == ["post_stop"],
+                              "the dropped client's session to stop")
+        await self.assert_ponged(good)
+
+
+class LifetimeTest(ControlTest):
+    async def test_ping_timeout_stops_the_session(self):
+        c = await self.connect()
+        await c.send({"type": "ping"})
+        self.assertEqual((await c.recv())["type"], "pong")  # its handler now waits with the 5 s limit
+        with mock.patch.object(srv, "PING_TIMEOUT", 0.1):
+            c2 = await self.connect()
+            self.assertEqual((await self.hello(c2))["type"], "ok")
+            await self.eventually(lambda: self.server.session is None, "silent client dropped")
+        self.assertEqual(self.hooks, ["pre_start", "post_stop"])
+        self.assertEqual(len(self.factory.live()), 0)
+        await c.send({"type": "ping"})
+        self.assertEqual((await c.recv())["type"], "pong")
+
+    async def test_takeover_tells_the_first_client(self):
+        a, b = await self.connect(), await self.connect()
+        self.assertEqual((await self.hello(a))["type"], "ok")
+        self.assertEqual((await self.hello(b))["type"], "ok")
+        self.assertEqual(await a.recv(), {"type": "stopped", "reason": "another client connected"})
+        self.assertEqual(len(self.factory.live()), 1)
+        self.assertEqual(self.hooks, ["pre_start", "post_stop", "pre_start"])
+
+    async def test_bye_stops_the_session(self):
+        c = await self.connect()
+        self.assertEqual((await self.hello(c))["type"], "ok")
+        await c.send({"type": "bye"})
+        await self.eventually(lambda: self.server.session is None, "session stopped")
+        self.assertEqual(self.hooks, ["pre_start", "post_stop"])
+        self.assertEqual(len(self.factory.live()), 0)
+
+    async def test_shutdown_stops_session_closes_clients_and_refuses_hellos(self):
+        a = await self.connect()
+        self.assertEqual((await self.hello(a))["type"], "ok")
+        late = await self.connect()
+        await self.server.shutdown()
+        self.assertEqual(self.hooks, ["pre_start", "post_stop"])
+        self.assertIsNone(self.server.session)
+        self.assertIsNone(await a.recv())  # EOF
+        self.assertIsNone(await late.recv())
+        fresh = await self.connect()
+        reply = await self.hello(fresh)
+        self.assertEqual((reply["message"], reply["fatal"]), ("server is shutting down", True))
+        self.assertEqual(len(self.factory.live()), 0)
+
+    async def test_shutdown_without_a_session_still_closes_writers(self):
+        c = await self.connect()
+        await self.server.shutdown()
+        self.assertEqual(self.hooks, [])
+        self.assertIsNone(await c.recv())
 
 
 if __name__ == "__main__":

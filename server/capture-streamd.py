@@ -592,13 +592,19 @@ class Server:
             except asyncio.TimeoutError:
                 log.info("client %s stopped pinging", peer_ip)
                 return
+            except ValueError:
+                # A line over the reader limit; the stream buffer is unusable, so only this client goes.
+                log.warning("client %s sent a control line over the size limit; dropping it", peer_ip)
+                return
             if not line:
                 return
             try:
                 msg = json.loads(line)
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):  # bad JSON, bad UTF-8, or nesting too deep
                 continue
-            kind = msg.get("type")
+            if type(msg) is not dict or type(msg.get("type")) is not str:
+                continue
+            kind = msg["type"]
             if kind == "ping":
                 await send(writer, {"type": "pong", "t": msg.get("t"), "server_t": time.time()})
                 await self.check_frames(writer)
@@ -698,8 +704,18 @@ async def main():
     server = Server(config)
     tcp = await asyncio.start_server(server.handle, config["listen"], config["control_port"])
     log.info("listening on %s:%d", config["listen"], config["control_port"])
-    async with tcp:
-        await tcp.serve_forever()
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    loop.add_signal_handler(signal.SIGTERM, stop.set)
+    loop.add_signal_handler(signal.SIGINT, stop.set)
+    await stop.wait()
+    log.info("shutting down")
+    tcp.close()  # no new connections first
+    await server.shutdown()  # stops the session (post_stop) and closes every control connection
+    try:
+        await asyncio.wait_for(tcp.wait_closed(), 5)  # Python 3.12+ waits for open connections here
+    except asyncio.TimeoutError:
+        log.warning("control connections did not close in time")
 
 
 def run():

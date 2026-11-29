@@ -235,6 +235,8 @@ server has no authentication, so don't expose its ports to the internet.
 - **Control:** TCP, one JSON object per line. The app sends `hello` (mode, UDP ports) and `ping` every
   second; the server answers `ok`, `pong` (used for the clock offset behind the delay figures) and
   `error`. Streaming stops when the connection closes or pings stop for 3 s.
+  `hello` numbers (ports, width, height, fps) must be JSON integers, so a client that sends "1280" gets an
+  error, and an `error` with `"fatal": true` means no stream is running.
 - **Video:** ffmpeg reads the card's JPEGs with `-c:v copy`. The server splits them into ≤1400-byte UDP
   packets with a 20-byte header (frame id, packet index/count, capture time).
 - **Audio:** the same ffmpeg sends 48 kHz stereo 16-bit PCM in 5 ms UDP packets with a 16-byte header

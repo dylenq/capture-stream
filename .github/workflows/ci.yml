@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  server:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Compile check
+        run: python -m py_compile server/capture-streamd.py tools/probe.py
+      - name: Unit tests
+        run: python -X dev -W error -m unittest discover -s server/tests -t server
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Demo smoke test
+        run: PYTHON=python bash tools/smoke.sh
+
+  client:
+    runs-on: macos-15
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - uses: actions/checkout@v7
+      # If the default Xcode 16.4 cannot build the app, select a newer one first:
+      #   sudo xcode-select -s /Applications/Xcode_26.3.app
+      - name: Build
+        run: swift build -c release
+      - name: Test
+        run: swift test
+      - name: Test with ThreadSanitizer
+        run: swift test --sanitize=thread

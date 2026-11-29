@@ -13,7 +13,7 @@ struct ContentView: View {
 
     var body: some View {
         Group {
-            if client.state == .streaming {
+            if client.state.showsStream {
                 streamView
             } else {
                 connectView
@@ -53,6 +53,9 @@ struct ContentView: View {
             }
             .overlay(alignment: .bottom) {
                 VStack(spacing: 8) {
+                    if case .reconnecting = client.state {
+                        Banner(text: "Reconnecting…", color: .gray)
+                    }
                     if let warning = client.warning {
                         Banner(text: warning, color: .red)
                     }
@@ -83,9 +86,16 @@ struct ContentView: View {
                 }
             }
             .frame(width: 360)
-            Button(client.state == .connecting ? "Connecting…" : "Connect", action: connect)
-                .keyboardShortcut(.defaultAction)
-                .disabled(host.isEmpty || client.state == .connecting)
+            HStack {
+                Button(client.state == .connecting ? "Connecting…" : "Connect", action: connect)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(host.isEmpty || client.state == .connecting)
+                if client.state == .connecting {
+                    Button("Cancel") { client.disconnect() }
+                        .keyboardShortcut(.cancelAction)
+                        .accessibilityLabel("Cancel connecting")
+                }
+            }
             if case .failed(let message) = client.state {
                 Text(message).foregroundStyle(.red).multilineTextAlignment(.center).frame(maxWidth: 360)
             }
@@ -148,7 +158,7 @@ struct StatsOverlay: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(String(format: "%.1f fps  %.1f Mbps", snapshot.fps, snapshot.mbps))
-            Text("dropped \(snapshot.droppedLastSecond)/s, \(snapshot.droppedTotal) total")
+            Text(snapshot.lossText)
             Text("video delay \(ms(snapshot.videoDelayMs))  audio delay \(ms(snapshot.audioDelayMs))")
             Text("audio gaps \(snapshot.audioGaps)  skips \(snapshot.audioSkips)")
             if let upscale {

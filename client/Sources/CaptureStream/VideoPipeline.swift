@@ -10,21 +10,35 @@ import os
 /// incomplete or after a newer one is simply dropped, so delay can't build up.
 final class VideoPipeline {
     let displayLayer = AVSampleBufferDisplayLayer()
+    /// Fetched once in init (main thread); enqueue and flush then happen only on `queue`.
+    private let renderer: AVSampleBufferVideoRenderer
     private let stats: StreamStats
 
-    private struct Partial {
-        var slices: [Data?]
-        var received = 0
-        let captureMicros: UInt64
-    }
-    private var partials: [UInt32: Partial] = [:]
-    private var lastShown: UInt32 = 0
+    /// Owns everything below up to `state`: reassembly, decoder state, the display layer's
+    /// enqueue and flush. UDPReceiver runs the video socket on it, and every other thread hops here.
+    let queue = DispatchQueue(label: "video", qos: .userInteractive)
+
+    /// Tests replace the decode step with this to exercise reassembly without a decoder or GPU.
+    private let frameHook: ((FrameAssembler.Completed) -> Void)?
+
+    /// One VideoToolbox decode call. Tests replace it to make the call itself fail.
+    typealias DecodeCall = (VTDecompressionSession, CMSampleBuffer, @escaping VTDecompressionOutputHandler) -> OSStatus
+    private let decodeCall: DecodeCall
+
+    // Owned by `queue`.
+    private var assembler = FrameAssembler()
 
     private var session: VTDecompressionSession?
     private var jpegFormat: CMVideoFormatDescription?
     private var size = (width: 0, height: 0)
     private var hardwareFailures = 0
     private var useSoftwareDecoder = false
+    /// Bumped by every reset. Work that finishes on another thread compares it before showing.
+    private var generation: UInt64 = 0
+    /// Frames are numbered as they reach `present`; a frame older than the newest one shown is dropped,
+    /// so a raw frame shown while the GPU is busy is never followed by an older upscaled one.
+    private var presentedSeq: UInt64 = 0
+    private var shownSeq: UInt64 = 0
 
     /// Picture settings and the view size come from the main thread, frames from the decoder's
     /// thread, so they're shared under a lock.
@@ -35,7 +49,9 @@ final class VideoPipeline {
         var nextDue = 0.0
     }
     private let state = OSAllocatedUnfairLock(initialState: PictureState())
-    private let upscaler = Upscaler()
+    private let upscaler: FrameUpscaling?
+    /// Tests see each frame here instead of the display layer.
+    private let showHook: ((CVImageBuffer) -> Void)?
     private var defaultsObserver: NSObjectProtocol?
 
     /// "1280×720 → 2560×1440" while upscaling, a reason when it's on but not upscaling, nil when off.
@@ -46,8 +62,18 @@ final class VideoPipeline {
         state.withLock { $0.viewPixels = (width, height) }
     }
 
-    init(stats: StreamStats) {
+    init(stats: StreamStats, frameHook: ((FrameAssembler.Completed) -> Void)? = nil,
+         upscaler: FrameUpscaling? = Upscaler(), showHook: ((CVImageBuffer) -> Void)? = nil,
+         decodeCall: @escaping DecodeCall = { session, sample, handler in
+             VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: [], infoFlagsOut: nil,
+                                               outputHandler: handler)
+         }) {
         self.stats = stats
+        self.decodeCall = decodeCall
+        self.frameHook = frameHook
+        self.upscaler = upscaler
+        self.showHook = showHook
+        self.renderer = displayLayer.sampleBufferRenderer
         displayLayer.videoGravity = .resizeAspect
         displayLayer.backgroundColor = NSColor.black.cgColor
         loadSettings()
@@ -72,43 +98,35 @@ final class VideoPipeline {
         }
     }
 
+    /// Callable from any thread; the work runs on the video queue, after packets already queued there.
     func reset(width: Int, height: Int) {
-        partials.removeAll()
-        lastShown = 0
-        hardwareFailures = 0
-        useSoftwareDecoder = false
-        if (width, height) != size {
-            if let session { VTDecompressionSessionInvalidate(session) }
-            session = nil
-            size = (width, height)
+        queue.async { [self] in
+            dispatchPrecondition(condition: .onQueue(queue))
+            generation &+= 1
+            assembler.reset()
+            hardwareFailures = 0
+            useSoftwareDecoder = false
+            if (width, height) != size {
+                if let session { VTDecompressionSessionInvalidate(session) }
+                session = nil
+                size = (width, height)
+            }
+            // Last, after the bump: a frame that was already on its way is dropped by the generation check.
+            renderer.flush(removingDisplayedImage: true, completionHandler: nil)
         }
-        displayLayer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
     }
 
-    /// Called on the video receive queue for every packet.
+    /// Called on the video queue for every packet.
     func handle(_ packet: Wire.VideoPacket) {
+        dispatchPrecondition(condition: .onQueue(queue))
         stats.addVideoBytes(packet.payload.count + Wire.videoHeaderSize)
-        guard packet.frameID > lastShown, packet.index < packet.count else { return }
-        var frame = partials[packet.frameID]
-            ?? Partial(slices: Array(repeating: nil, count: packet.count), captureMicros: packet.captureMicros)
-        guard frame.slices[packet.index] == nil else { return }
-        frame.slices[packet.index] = Data(packet.payload)
-        frame.received += 1
-        guard frame.received == frame.slices.count else {
-            partials[packet.frameID] = frame
-            return
-        }
-
-        // Complete. Every frame between the last one shown and this one is lost, including
-        // any still partial, which will never be shown now.
-        partials.removeValue(forKey: packet.frameID)
-        stats.addDroppedFrames(Int(packet.frameID &- lastShown &- 1))
-        partials.keys.filter { $0 < packet.frameID }.forEach { partials.removeValue(forKey: $0) }
-        lastShown = packet.frameID
-
-        var jpeg = Data(capacity: frame.slices.reduce(0) { $0 + ($1?.count ?? 0) })
-        frame.slices.forEach { jpeg.append($0!) }
-        decodeAndShow(jpeg, captureMicros: frame.captureMicros)
+        guard let done = assembler.add(packet) else { return }
+        stats.addDroppedFrames(done.skipped)
+        // Only reported when a later frame completes (the assembler accumulates it), so it does not move
+        // during a total outage.
+        stats.addIncompleteFrames(done.incomplete)
+        if let frameHook { frameHook(done); return }
+        decodeAndShow(done.jpeg, captureMicros: done.captureMicros)
     }
 
     private func makeSession() -> Bool {
@@ -151,20 +169,36 @@ final class VideoPipeline {
         }
         if session == nil, !makeSession() { return }
         guard let session, let jpegFormat, let sample = Self.sampleBuffer(jpeg, format: jpegFormat) else { return }
-        VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: [],
-                                          infoFlagsOut: nil) { [weak self] status, _, image, _, _ in
-            guard let self else { return }
-            guard status == noErr, let image else {
-                // The hardware decoder rejects some cards' JPEGs (e.g. some 4:2:2 encoders).
-                // After a few failures in a row, switch to ImageIO for the rest of the session.
-                hardwareFailures += 1
-                if hardwareFailures >= 3 { useSoftwareDecoder = true }
-                decodeInSoftware(jpeg, captureMicros: captureMicros)
-                return
-            }
-            hardwareFailures = 0
-            self.present(image, captureMicros: captureMicros)
+        // With no async or temporal flag, VideoToolbox runs the output handler before DecodeFrame returns,
+        // but on its own thread. The handler only drops the result in a box; this queue reads it below.
+        // Setting an async or temporal flag would leave the box empty on return and silently drop frames,
+        // so `flags` must stay empty, or this must switch to a queue.async hop with a generation re-check.
+        let result = OSAllocatedUnfairLock<(status: OSStatus, image: CVImageBuffer?)?>(uncheckedState: nil)
+        let rc = decodeCall(session, sample) { status, _, image, _, _ in
+            result.withLockUnchecked { $0 = (status, image) }
         }
+        guard rc == noErr else {
+            // The call itself failed (kVTInvalidSessionErr after the Mac wakes, a GPU switch): the handler
+            // never runs and every later frame would fail the same way. Drop this session so the next frame
+            // builds a new one, and count the frame as lost.
+            VTDecompressionSessionInvalidate(session)
+            self.session = nil
+            hardwareFailures += 1
+            if hardwareFailures >= 3 { useSoftwareDecoder = true }
+            stats.addDroppedFrames(1)
+            return
+        }
+        guard let (status, image) = result.withLockUnchecked({ $0 }) else { return }
+        guard status == noErr, let image else {
+            // The hardware decoder rejects some cards' JPEGs (e.g. some 4:2:2 encoders).
+            // After a few failures in a row, switch to ImageIO for the rest of the session.
+            hardwareFailures += 1
+            if hardwareFailures >= 3 { useSoftwareDecoder = true }
+            decodeInSoftware(jpeg, captureMicros: captureMicros)
+            return
+        }
+        hardwareFailures = 0
+        present(image, captureMicros: captureMicros)
     }
 
     private func decodeInSoftware(_ jpeg: Data, captureMicros: UInt64) {
@@ -176,7 +210,24 @@ final class VideoPipeline {
     }
 
     /// Shows the frame, through the MetalFX upscaler when it's on and the view is bigger than the frame.
-    private func present(_ image: CVPixelBuffer, captureMicros: UInt64) {
+    /// Video queue only (internal so tests can drive it through `queue.sync`).
+    func present(_ image: CVPixelBuffer, captureMicros: UInt64) {
+        let submitted = generation
+        presentedSeq &+= 1
+        let seq = presentedSeq
+        // The GPU finishes on a Metal thread. Show the result on the video queue, and only if no reset
+        // happened meanwhile and no newer frame was shown, so a frame from the old session never follows
+        // a reconnect and an upscaled frame never replaces a newer one. This re-dispatches one decoded
+        // frame; it does not queue frames.
+        let showLater: (CVPixelBuffer) -> Void = { [weak self] output in
+            guard let self else { return }
+            self.queue.async {
+                guard submitted == self.generation, seq > self.shownSeq else { return }
+                self.shownSeq = seq
+                self.show(output)
+                self.stats.frameShown(captureMicros: captureMicros)
+            }
+        }
         let current = state.withLock { $0 }
         let settings = current.settings
         if settings.upscale, let upscaler {
@@ -184,11 +235,17 @@ final class VideoPipeline {
             let (outW, outH) = Self.upscaleSize(settings.target, width: inW, height: inH, view: current.viewPixels)
             var status = "\(settings.target == .window ? "window" : settings.target.label) not larger than \(inW)×\(inH)"
             if outW > inW, outH > inH {
-                let started = upscaler.upscale(image, width: outW, height: outH,
-                                               method: .metalFX(sharpness: Float(settings.sharpness))) { [weak self] output in
-                    self?.show(output)
-                    self?.stats.frameShown(captureMicros: captureMicros)
+                // The GPU already holds as many frames as it may: show this one raw rather than queue it
+                // behind them. The status text stays as it was, so it does not flicker while the GPU is
+                // merely behind.
+                if upscaler.isBusy {
+                    shownSeq = seq
+                    show(image)
+                    stats.frameShown(captureMicros: captureMicros)
+                    return
                 }
+                let started = upscaler.upscale(image, width: outW, height: outH,
+                                               method: .metalFX(sharpness: Float(settings.sharpness)), completion: showLater)
                 if started {
                     let sharpen = settings.sharpness > 0 ? String(format: ", sharpen %.0f%%", settings.sharpness * 100) : ""
                     state.withLock { $0.status = "\(inW)×\(inH) → \(outW)×\(outH)\(sharpen)" }
@@ -202,13 +259,11 @@ final class VideoPipeline {
             let inW = CVPixelBufferGetWidth(image), inH = CVPixelBufferGetHeight(image)
             let (outW, outH) = Self.upscaleSize(.window, width: inW, height: inH, view: current.viewPixels)
             if outW > inW, outH > inH,
-               upscaler.upscale(image, width: outW, height: outH, method: .nearest, completion: { [weak self] output in
-                   self?.show(output)
-                   self?.stats.frameShown(captureMicros: captureMicros)
-               }) {
+               upscaler.upscale(image, width: outW, height: outH, method: .nearest, completion: showLater) {
                 return
             }
         }
+        shownSeq = seq
         show(image)
         stats.frameShown(captureMicros: captureMicros)
     }
@@ -255,6 +310,7 @@ final class VideoPipeline {
     }
 
     private func show(_ image: CVImageBuffer) {
+        if let showHook { showHook(image); return }
         var format: CMVideoFormatDescription?
         CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: image, formatDescriptionOut: &format)
         guard let format else { return }
@@ -266,7 +322,6 @@ final class VideoPipeline {
                                                  sampleTiming: &timing, sampleBufferOut: &sample)
         guard let sample else { return }
         Self.markDisplayImmediately(sample)
-        let renderer = displayLayer.sampleBufferRenderer
         if renderer.status == .failed {
             renderer.flush(removingDisplayedImage: false, completionHandler: nil)
         }

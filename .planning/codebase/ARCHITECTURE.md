@@ -34,7 +34,8 @@ last_mapped_at: 2026-11-29
 | `Server` | TCP control loop, one active session, hooks, client ping timeout | `server/capture-streamd.py` |
 | `Streamer` | One ffmpeg process, parses JPEG frames, slices and sends UDP | `server/capture-streamd.py` |
 | `Wire` | Packet header layout and parsing (mirror of server constants) | `client/Sources/CaptureStream/Protocol.swift` |
-| `StreamClient` | Session lifecycle, control channel, ping/clock offset, stats snapshot | `client/Sources/CaptureStream/StreamClient.swift` |
+| `ConnectionMachine` | Pure reconnect state machine: events and time in, effects out (watchdog, retries, terminal states) | `client/Sources/CaptureStream/ConnectionMachine.swift` |
+| `StreamClient` | Shell around `ConnectionMachine`: performs its effects (control connection, timer, receivers, audio), ping/clock offset, stats snapshot | `client/Sources/CaptureStream/StreamClient.swift` |
 | `UDPReceiver` | BSD UDP socket drained by a `DispatchSourceRead` | `client/Sources/CaptureStream/UDPReceiver.swift` |
 | `VideoPipeline` | Frame reassembly, VideoToolbox JPEG decode, ImageIO fallback, display | `client/Sources/CaptureStream/VideoPipeline.swift` |
 | `Upscaler` | MetalFX spatial scale, CAS sharpen, nearest-neighbour | `client/Sources/CaptureStream/Upscaler.swift` |
@@ -83,20 +84,21 @@ last_mapped_at: 2026-11-29
 ### Primary Request Path (connect and stream)
 
 1. User connects (`ContentView.connect` in `Views.swift`, or `--connect` in `CaptureStreamApp.applyLaunchArguments`) -> `StreamClient.connect(host:mode:)`.
-2. Client binds UDP 47101/47102 (`UDPReceiver`) and starts `AudioPlayer` BEFORE the TCP connect (`StreamClient.connect`).
-3. On `.ready`, client sends `{"type":"hello","mode","video_port","audio_port"}` (+ `width/height/fps` for `custom`) (`controlStateChanged`).
+2. Client binds UDP 47101/47102 (`UDPReceiver`) BEFORE the TCP connect (`bindReceivers`); the receivers stay bound across a reconnect and are released only when the session ends for good.
+3. On `.ready` (`.tcpReady`), the machine emits `sendHello`, `startAudio`, `sendPing`; the hello is `{"type":"hello","mode","video_port","audio_port"}` (+ `width/height/fps` for `custom`).
 4. Server `Server.start_session`: validates mode, stops any old session, runs `pre_start` hook, `asyncio.to_thread(streamer.start)`, registers session, replies `{"type":"ok", ...mode}`.
 5. ffmpeg stdout (MJPEG) -> `Streamer._video_loop` splits on SOI/EOI, slices into `VIDEO_PAYLOAD` (1380 B) datagrams `CV` header + slice (`_send_frame`). ffmpeg extra fd -> `_audio_loop` sends 960-byte (5 ms) `CA` packets.
 6. Client `"video"` queue: `Wire.parseVideo` -> `VideoPipeline.handle` reassembles slices by `frameID`, counts drops, builds the JPEG `Data`.
 7. `decodeAndShow`: fps cap (`passesFpsCap`) -> `VTDecompressionSessionDecodeFrame` (hardware) -> `present` -> optional `Upscaler.upscale` -> `show` enqueues a `CMSampleBuffer` with `DisplayImmediately` on `displayLayer.sampleBufferRenderer`.
 8. Client `"audio"` queue: `AudioPlayer.handle` copies PCM into the ring; the CoreAudio render callback drains it.
-9. Every 1 s `StreamClient.tick` sends `ping`, publishes `StreamStats.snapshot()`. `pong` updates clock offset from the lowest-RTT sample (`bestRTT`).
+9. Every 1 s a `DispatchSourceTimer` on the control queue feeds `.tick` to `ConnectionMachine`, which emits `sendPing` and `refreshStats` (publishes `StreamStats.snapshot()`) and enforces the 3 s watchdog. `pong` updates clock offset from the lowest-RTT sample (`bestRTT`).
 
 ### Failure and teardown flows
 
 - Client `bye`, EOF, or 3 s ping silence -> `Server.handle` `finally` -> `stop_session(owner=writer)` -> `Streamer.stop` (SIGTERM process group, SIGKILL after 3 s) -> `post_stop` hook.
 - Frozen card: `Server.check_frames` runs on each ping and sends `{"type":"error"}`; client shows it as `StreamClient.warning` (banner), stream stays up.
-- Another client connecting: old owner gets `{"type":"stopped"}` and `StreamClient.fail` shows "Streaming stopped".
+- Another client connecting: old owner gets `{"type":"stopped"}`; the machine ends in `.failed("Streaming stopped: ...")` and does not reconnect.
+- Client loses a running stream (EOF, TCP failure, 3 s without a pong): `ConnectionMachine` enters `.reconnecting`, keeps receivers, last frame and display-sleep prevention, stops audio and retries at 0.5, 1, 2 s then every 3 s for up to 30 s; the view shows a grey "Reconnecting…" banner. A user disconnect, takeover, fatal server error or a failure before the first `ok` never reconnects.
 
 ### Controller flow (PS4, optional)
 
@@ -132,11 +134,12 @@ Rules:
 
 | Execution context | Touches |
 |---|---|
-| Main actor / main queue | `StreamClient` (all state, `NWConnection` started on `.main`, 1 s `Timer`), `ControllerLink`, `ControllerInput` (GameController handlers delivered on main, wrapped in `MainActor.assumeIsolated`), `WebRTCBridge` (WKWebView callbacks), SwiftUI views, `VideoView.layout` -> `VideoPipeline.setViewPixelSize`, `UserDefaults.didChangeNotification` observer (`queue: .main`) -> `VideoPipeline.loadSettings`, `VideoPipeline.reset` (called from `StreamClient.handle("ok")`) |
-| `"video"` DispatchQueue (serial, `.userInteractive`, from `UDPReceiver`) | `Wire.parseVideo`, `VideoPipeline.handle`, and the unsynchronised decode state: `partials`, `lastShown`, `session`, `jpegFormat`, `size`, `hardwareFailures`, `useSoftwareDecoder`; also calls `decodeAndShow`, `show`, `stats.*` |
+| Main actor / main queue | `StreamClient` (all state and effects; connection callbacks, timer ticks and receive completions hop here with `DispatchQueue.main.async` plus `MainActor.assumeIsolated`), the retry `DispatchWorkItem`, `ControllerLink`, `ControllerInput` (GameController handlers delivered on main, wrapped in `MainActor.assumeIsolated`), `WebRTCBridge` (WKWebView callbacks), SwiftUI views, `VideoView.layout` -> `VideoPipeline.setViewPixelSize`, `UserDefaults.didChangeNotification` observer (`queue: .main`) -> `VideoPipeline.loadSettings`, `VideoPipeline.reset` (called from `StreamClient` on `resetPipeline`; it runs its work on the video queue) |
+| `"control"` DispatchQueue (serial, `.userInitiated`, owned by `StreamClient`) | The `NWConnection` (started on it), its state and receive callbacks, and the 1 s `DispatchSourceTimer`; each callback stamps `ProcessInfo.systemUptime` here and then hops to main, so a stalled main thread cannot cause a false watchdog |
+| `VideoPipeline.queue` (`"video"`, serial, `.userInteractive`, shared with the video `UDPReceiver`'s read source) | `Wire.parseVideo`, `VideoPipeline.handle`, `VideoPipeline.reset`'s work, and all pipeline state: the frame assembler, `session`, `jpegFormat`, `size`, `hardwareFailures`, `useSoftwareDecoder`, `generation`, `shownSeq`; also calls `decodeAndShow`, renderer `enqueue` and `flush`, `stats.*` |
 | `"audio"` DispatchQueue (serial, `.userInteractive`) | `Wire.parseAudio`, `AudioPlayer.handle` (writes ring under `os_unfair_lock`), `stats.audioReceived/addAudioGap/addAudioSkip` |
-| VideoToolbox output handler | `VTDecompressionSessionDecodeFrame` is called with no async flag, so the handler normally runs on the calling `"video"` queue; it mutates `hardwareFailures` / `useSoftwareDecoder` and calls `present`. Treat it as possibly another thread if flags are ever changed |
-| Metal completion handler (`MTLCommandBuffer.addCompletedHandler`, Metal-owned thread) | `Upscaler` completion closure -> `VideoPipeline.show` (enqueue to display layer), `stats.frameShown` |
+| VideoToolbox output handler | `VTDecompressionSessionDecodeFrame` is called with no async or temporal flag, so it returns after the handler has run, but the handler runs on a VideoToolbox thread, not on the video queue. It only stores its result in a locked box that the video queue reads right after the call; it touches no pipeline state |
+| Metal completion handler (`MTLCommandBuffer.addCompletedHandler`, Metal-owned thread) | `Upscaler` completion closure hops back with `VideoPipeline.queue.async`, which checks the generation and sequence number before `show` enqueues to the display layer and calls `stats.frameShown`; it decrements the `Upscaler` in-flight counter first |
 | CoreAudio real-time render thread (`AVAudioSourceNode` block) | `AudioPlayer.render` takes the same `os_unfair_lock` as `handle`; never allocate or block here beyond that lock |
 | Global queue (`.userInitiated`) | `postOffer` `NWConnection` callbacks; `Atomic` guard makes the continuation resume once |
 | WebKit web content process | JS `RTCPeerConnection`; messages hop to main via `WKScriptMessageHandler` |
@@ -147,7 +150,7 @@ Synchronisation primitives (add new shared state under the matching one):
 - `AudioPlayer.lock` (`os_unfair_lock`): ring buffer indices, `buffered`, `priming`, `lastSequence`. Main reads `queuedMs` under it; `start()/stop()` (main) call `clear()` under it. Lock order is ring lock then `StreamStats` lock (`addAudioGap`, `addAudioSkip` inside `handle`); never take the ring lock while holding the stats lock.
 - `StreamStats.lock` (`os_unfair_lock`): all counters; called from video queue, Metal thread, audio queue and main.
 
-Known unsynchronised crossings (see Anti-Patterns): `VideoPipeline.reset` (main) vs `VideoPipeline.handle` (video queue).
+No unsynchronised crossings remain in the video path: `VideoPipeline.reset` runs on the video queue like `handle`. `ConnectionMachine` is a value owned by `StreamClient` and only touched on the main actor.
 
 ## Key Abstractions
 
@@ -188,11 +191,11 @@ Known unsynchronised crossings (see Anti-Patterns): `VideoPipeline.reset` (main)
 
 ## Anti-Patterns
 
-### Resetting decode state from the main actor
+### Touching video pipeline state off its queue
 
-**What happens:** `StreamClient.handle("ok")` calls `VideoPipeline.reset`, which clears `partials`, `lastShown`, `session`, `size` while the `"video"` queue may already be inside `handle` (UDP receivers are open before the server replies `ok`, and the server starts sending before it replies).
+**What happens:** reassembly, decode session, format, size and failure flags are confined to `VideoPipeline.queue`. Reading or writing them from main, from the VideoToolbox handler or from a Metal callback reintroduces the race that `reset` used to have.
 **Why it's wrong:** unsynchronised dictionary and session mutation across threads can crash or drop the first frames.
-**Do this instead:** hop `reset` onto the video queue (give `VideoPipeline` its own serial queue) or guard those fields with the existing `state` lock pattern.
+**Do this instead:** hop onto `VideoPipeline.queue` with `async` and re-check the generation, as `reset` and the Metal completion do. Never add `dispatchPrecondition` to the VideoToolbox handler: it runs on a VideoToolbox thread.
 
 ### Locking inside the audio render callback
 
@@ -211,7 +214,7 @@ Known unsynchronised crossings (see Anti-Patterns): `VideoPipeline.reset` (main)
 
 **Patterns:**
 - Server: catch `ConnectionError`/`IncompleteReadError` in `Server.handle`; ignore malformed JSON lines; `OSError` on `sendto` is logged and the frame skipped; control-channel errors are `{"type":"error","message"}` messages.
-- Client: `StreamClient.fail(_:)` tears down and sets `.failed(message)`; non-fatal server problems set `warning`; hardware JPEG decode falls back to ImageIO after 3 consecutive failures (`VideoPipeline.decodeAndShow`); `Upscaler.upscale` returns `false` and the frame is shown un-upscaled.
+- Client: `ConnectionMachine` ends a session in `.failed(message)` (and `StreamClient` mirrors it) or moves a lost stream to `.reconnecting`; non-fatal server problems set `warning`; hardware JPEG decode falls back to ImageIO after 3 consecutive failures (`VideoPipeline.decodeAndShow`); `Upscaler.upscale` returns `false` and the frame is shown un-upscaled.
 
 ## Cross-Cutting Concerns
 

@@ -7,6 +7,7 @@ Low-delay streaming from a USB HDMI capture card (Linux) to a native macOS app. 
 - Server, no capture card needed: `python3 server/capture-streamd.py --demo` (ffmpeg lavfi test pattern and tone; works on macOS)
 - Receive-side check: `python3 tools/probe.py 127.0.0.1 --mode 720p60`
 - Client build: `cd client && swift build`
+- Client checks: `cd client && swift build -c release && swift test && swift test --sanitize=thread`; end-to-end reconnect against the demo server: `bash client/scripts/e2e-reconnect.sh` after the release build (exit 77 means skipped)
 - Client app bundle: `cd client && ./make-app.sh` → `client/build/Capture Stream.app` (ad-hoc signed)
 - Client flags: `--connect <host> --mode <name> --show-stats --log-stats`
 - Server install on Linux: `cd server && ./install.sh` (systemd user unit)
@@ -22,8 +23,9 @@ Low-delay streaming from a USB HDMI capture card (Linux) to a native macOS app. 
 - The packet header layout is defined three times and nothing ties them together: `server/capture-streamd.py` (`VIDEO_HEADER`, `AUDIO_HEADER`), `client/Sources/CaptureStream/Protocol.swift`, `tools/probe.py`. Change all three.
 - The server answers `hello` only after the `pre_start` hook finishes (up to 15 s). Client timeouts must allow for that.
 - The server drops a client after 3 s without a ping (`PING_TIMEOUT`).
-- Client threading: `VideoPipeline.handle` runs on the video receive queue, `StreamClient` on the main actor. Reassembly and decoder state belong to the video queue only.
-- `VTDecompressionSessionDecodeFrame` is called without the async flag, so its callback runs on the calling (video) queue.
+- Client threading: `VideoPipeline.queue` owns reassembly, decode session, format, size and failure flags. The video UDP receiver's read source runs on that queue, `reset` is callable from any thread and runs on it, and renderer `enqueue` and `flush` are only called on it, so the Metal completion hops back with `queue.async` and checks the generation and a sequence number. `StreamClient` is on the main actor.
+- `VTDecompressionSessionDecodeFrame` is called without an async or temporal flag, so it returns only after its output handler has run, but the handler runs on a VideoToolbox thread, never on the video queue. It only stores its result in a locked box that the video queue reads right after the call; an async or temporal flag would leave the box empty. Do not put `dispatchPrecondition` in that handler.
+- `ConnectionMachine` is pure and holds every reconnect rule (watchdog, retry schedule, give-up window, terminal states); it is tested without a clock. `StreamClient` only performs its effects, and starts its connection and 1 s timer on a private queue so a stalled main thread cannot cause a false watchdog.
 - Real capture-card and Wi-Fi behaviour can only be checked on the owner's Linux box; `--demo` on a Mac covers everything else.
 - CI runners: `macos-14` was retired on 2026-11-02. Pin `macos-15` and `ubuntu-24.04`.
 

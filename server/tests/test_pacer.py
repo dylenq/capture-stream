@@ -456,10 +456,11 @@ class PacerLoopTest(PacerCaseWithFrames):
         self.assertEqual((len(rec.sent), fake.sleeps, fake.yields, s.frames_sent), (1, [], 0, 1))
 
     def test_a_new_frame_wakes_a_waiting_pacer_for_real(self):
-        # Real wake primitive, real clock: a mode so slow (20 s per frame) that without the wake the
-        # second datagram would be 1.3 s away. The bounded poll only has to see the frame finish early.
+        # Real wake primitive, real clock: a mode so slow (100 s per frame) that without the wake the
+        # second datagram would be 6.4 s away, past the bounded poll below, which only has to see the
+        # frame finish early.
         s = self.streamer(pace_fraction=0.9, pace_burst=1)
-        s.mode = {"width": 1280, "height": 720, "fps": 0.05}
+        s.mode = {"width": 1280, "height": 720, "fps": 0.01}
         rec = s.sock = RecordingSocket(None)
         self.assertEqual(s.pace_sleep, s.slot.wake.wait)
         entered = threading.Event()

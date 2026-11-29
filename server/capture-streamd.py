@@ -87,6 +87,11 @@ def validate_config(config):
     """Raise ConfigError for anything that would break the server later. Never raises anything else."""
     if not valid_port(config.get("control_port")):
         raise ConfigError("control_port must be a whole number from 1 to 65535")
+    for key in ("listen", "video_device", "audio_source", "pre_start", "post_stop"):
+        if type(config.get(key)) is not str:
+            raise ConfigError(f"{key} must be a string")
+    if config.get("source") not in ("card", "demo"):
+        raise ConfigError('source must be "card" or "demo"')
     modes = config.get("modes")
     if type(modes) is not dict:
         raise ConfigError("modes must be a table of [modes.<name>] tables")
@@ -750,7 +755,7 @@ async def main():
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     try:
         config = load_config(args.config)
-    except tomllib.TOMLDecodeError as e:
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
         raise ConfigError(f"cannot parse {args.config}: {e}") from None
     except OSError as e:
         raise ConfigError(f"cannot read {args.config}: {e}") from None

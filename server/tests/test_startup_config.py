@@ -14,8 +14,8 @@ class StartupConfigTest(StrictTestCase):
     def run_script(self, text):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "config.toml")
-            with open(path, "w") as f:
-                f.write(text)
+            with open(path, "wb") as f:
+                f.write(text if isinstance(text, bytes) else text.encode())
             proc = subprocess.run([sys.executable, SCRIPT, "--config", path],
                                   capture_output=True, text=True, timeout=20)
         return proc
@@ -53,3 +53,18 @@ class StartupConfigTest(StrictTestCase):
 
     def test_mode_entry_not_a_table(self):
         self.assert_exit_2("[modes]\nx = 5\n", "mode x: must be a table with width, height and fps")
+
+    def test_hook_not_a_string(self):
+        self.assert_exit_2("pre_start = 123\n", "pre_start must be a string")
+        self.assert_exit_2("post_stop = [1]\n", "post_stop must be a string")
+
+    def test_other_keys_wrong_type(self):
+        self.assert_exit_2("listen = 5\n", "listen must be a string")
+        self.assert_exit_2("video_device = 5\n", "video_device must be a string")
+        self.assert_exit_2("audio_source = 5\n", "audio_source must be a string")
+
+    def test_source_not_card_or_demo(self):
+        self.assert_exit_2('source = "file"\n', 'source must be "card" or "demo"')
+
+    def test_file_that_is_not_utf8(self):
+        self.assert_exit_2(b'listen = "\xff\xfe"\n', prefix="capture-streamd: cannot parse ")

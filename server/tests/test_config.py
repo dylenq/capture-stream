@@ -116,3 +116,20 @@ class ValidateConfigTest(StrictTestCase):
         missing = dict(base)
         del missing["fps"]
         self.bad(self.config(modes={"720p60": missing}))
+
+    def test_string_keys_must_be_strings(self):
+        for key in ("pre_start", "post_stop", "listen", "video_device", "audio_source"):
+            for value in (123, True, None, ["a"], {"a": 1}):
+                with self.subTest(key=key, value=value):
+                    self.bad(self.config(**{key: value}))
+
+    def test_string_keys_accept_strings(self):
+        srv.validate_config(self.config(pre_start="true", post_stop="", listen="::", video_device="/dev/video2",
+                                        audio_source="alsa_input"))
+
+    def test_source_is_card_or_demo(self):
+        for value in ("card", "demo"):
+            srv.validate_config(self.config(source=value))
+        for value in ("Card", "", "file", 1, None, ["demo"]):
+            with self.subTest(value=value):
+                self.bad(self.config(source=value))

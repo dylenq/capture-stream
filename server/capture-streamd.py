@@ -42,6 +42,7 @@ EOI = b"\xff\xd9"
 FFMPEG = "ffmpeg"
 MAX_FRAME_BUFFER = 16 * 1024 * 1024  # a frame that never ends must not grow the buffer without bound
 HOOK_TIMEOUT = 15.0
+SEND_TIMEOUT = 2.0  # longest any control send may wait on a client before that client is dropped
 RESTART_DELAYS = (1.0, 2.0, 4.0)  # wait before each ffmpeg restart inside RESTART_WINDOW
 RESTART_WINDOW = 60.0
 STDERR_LINES = 10  # trailing ffmpeg stderr lines kept for the log
@@ -418,8 +419,8 @@ async def start_streamer(streamer):
 async def send_quietly(writer, obj):
     """Send a control message that nobody may wait for: a stalled or gone client is skipped."""
     try:
-        await asyncio.wait_for(send(writer, obj), 1.0)
-    except (OSError, TimeoutError, RuntimeError):
+        await send(writer, obj)
+    except (OSError, RuntimeError):  # TimeoutError is an OSError
         pass
 
 
@@ -585,8 +586,8 @@ class Server:
         self.writers.add(writer)
         try:
             await self.serve_client(reader, writer, peer_ip)
-        except (ConnectionError, asyncio.IncompleteReadError):
-            pass
+        except (ConnectionError, TimeoutError, asyncio.IncompleteReadError):
+            pass  # TimeoutError: a send to this client timed out, so it is dropped
         finally:
             await self.stop_session(owner=writer)
             self.writers.discard(writer)
@@ -626,7 +627,7 @@ class Server:
                 if error is not None:
                     await send(writer, {"type": "error", "message": error, "fatal": True})
                 else:
-                    await writer.drain()  # the transition queued the ok
+                    await send(writer)  # the transition queued the ok
             elif kind == "bye":
                 return
 
@@ -688,9 +689,20 @@ def restart_delay(history, now):
     return RESTART_DELAYS[recent] if recent < len(RESTART_DELAYS) else None
 
 
-async def send(writer, obj):
-    writer.write(json.dumps(obj).encode() + b"\n")
-    await writer.drain()
+async def send(writer, obj=None):
+    """The one way control bytes leave the server: queue obj (if any), then wait for the client to take
+    the data, for at most SEND_TIMEOUT. A client that does not is dead to us: its transport is aborted
+    so buffered data cannot hold its close back, and TimeoutError reaches the caller."""
+    async def write_and_drain():
+        if obj is not None:
+            writer.write(json.dumps(obj).encode() + b"\n")
+        await writer.drain()
+
+    try:
+        await asyncio.wait_for(write_and_drain(), SEND_TIMEOUT)
+    except TimeoutError:
+        writer.transport.abort()
+        raise
 
 
 async def main():

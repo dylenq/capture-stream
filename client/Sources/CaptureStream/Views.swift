@@ -158,7 +158,7 @@ struct StatsOverlay: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(String(format: "%.1f fps  %.1f Mbps", snapshot.fps, snapshot.mbps))
-            Text("dropped \(snapshot.droppedLastSecond)/s, \(snapshot.droppedTotal) total")
+            Text(snapshot.lossText)
             Text("video delay \(ms(snapshot.videoDelayMs))  audio delay \(ms(snapshot.audioDelayMs))")
             Text("audio gaps \(snapshot.audioGaps)  skips \(snapshot.audioSkips)")
             if let upscale {

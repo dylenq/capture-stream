@@ -261,13 +261,7 @@ final class StreamClient: ObservableObject {
         // Audio is heard after it also waits in the jitter buffer and the output device.
         snapshot.audioDelayMs = snapshot.audioDelayMs.map { $0 + audio.queuedMs + audio.outputLatencyMs }
         if logStats {
-            let s = snapshot
-            print(String(format: "fps %.1f  mbps %.1f  dropped %d (%d total)  video %@  audio %@  gaps %d  skips %d",
-                         s.fps, s.mbps, s.droppedLastSecond, s.droppedTotal,
-                         s.videoDelayMs.map { String(format: "%.0fms", $0) } ?? "-",
-                         s.audioDelayMs.map { String(format: "%.0fms", $0) } ?? "-",
-                         s.audioGaps, s.audioSkips)
-                  + (video.upscaleStatus.map { "  metalfx \($0)" } ?? ""))
+            print(snapshot.logLine + (video.upscaleStatus.map { "  metalfx \($0)" } ?? ""))
             fflush(stdout)
         }
     }

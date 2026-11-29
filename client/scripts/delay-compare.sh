@@ -168,13 +168,16 @@ measure() {  # SETTING PASS
     done
 }
 
-# summarize SETTING PASS: sets SUM_B, SUM_N, SUM_SPREAD, SUM_MARGIN, SUM_DIFF, SUM_SLOW (1 if slower than margin)
+# summarize SETTING PASS: sets SUM_B, SUM_N, SUM_SPREAD, SUM_MARGIN, SUM_HIGHER, SUM_DIFF, SUM_SLOW (1 if slower than margin)
 summarize() {
     local s=$1 p=$2
     SUM_B=$(grep -v '^-$' "$tmp/B_${s}_$p" | median)
     SUM_N=$(grep -v '^-$' "$tmp/N_${s}_$p" | median)
     SUM_SPREAD=$(grep -v '^-$' "$tmp/B_${s}_$p" | sort -n | awk '{a[NR] = $1} END {if (NR) print a[NR] - a[1]; else print 0}')
     SUM_MARGIN=$(awk -v s="$SUM_SPREAD" 'BEGIN {print (s > 3) ? s : 3}')
+    # In how many paired rounds the new build read higher than the baseline: a steady small rise hides inside the margin.
+    SUM_HIGHER=$(paste -d' ' "$tmp/B_${s}_$p" "$tmp/N_${s}_$p" |
+        awk '$1 != "-" && $2 != "-" {n++; if ($2 + 0 > $1 + 0) h++} END {printf "%d of %d rounds", h + 0, n + 0}')
     if [ "$SUM_B" = "-" ] || [ "$SUM_N" = "-" ]; then
         SUM_DIFF="-"
         SUM_SLOW=0
@@ -218,7 +221,7 @@ upscaling on: not measured, the stats lines never showed a MetalFX upscale; the 
     fi
     label="upscaling $setting"
     rows="$rows
-$(printf '%-14s %-9s %-9s %-8s %-8s %s' "$label" "$SUM_B ms" "$SUM_N ms" "$SUM_SPREAD ms" "$SUM_MARGIN ms" "diff $SUM_DIFF ms: $verdict (pass $pass_used)")"
+$(printf '%-14s %-9s %-9s %-8s %-8s %s' "$label" "$SUM_B ms" "$SUM_N ms" "$SUM_SPREAD ms" "$SUM_MARGIN ms" "diff $SUM_DIFF ms: $verdict (pass $pass_used); new higher in $SUM_HIGHER")"
 done
 
 echo

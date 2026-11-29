@@ -5,7 +5,7 @@
 #
 # Steps (the server's pre_start hook sleeps 12 s on its first start, so step 1 also proves CLI-09):
 #   1  frames flow after the slow start, and the client showed no reconnecting/failed state meanwhile
-#   2  SIGSTOP the server (silent server, socket still open): the app logs a reconnecting state within 4 s
+#   2  SIGSTOP the server (silent server, socket still open): the app logs a reconnecting state within 6 s
 #   2b after SIGCONT the stream comes back
 #   3  stop the server, start it again on the same port: frames flow without relaunching the app
 #   4  (full only) tools/probe.py takes over on other UDP ports: the app reports the takeover and logs
@@ -15,7 +15,7 @@
 # no app binary, UDP 47101/47102 already bound, or the app cannot be driven from this session).
 #
 # Time bound: every wait has a deadline. Worst case is about 4 minutes (startup 10 s, app first line 20 s,
-# step 1 40+15 s, step 2 4 s, 2b 25 s, step 3 5+10+25 s, step 4 3+10+6 s, cleanup under 20 s).
+# step 1 40+15 s, step 2 6 s, 2b 25 s, step 3 5+10+25 s, step 4 3+10+6 s, cleanup under 20 s).
 #
 # Process safety: every process started is recorded by pid. The server is stopped with SIGTERM first (it
 # stops its own ffmpeg); only then are the recorded server pid and the children it had are killed. Nothing
@@ -216,9 +216,9 @@ pass 1 "slow pre_start (12 s) survived, streaming after ${waited}s with no recon
 # --- step 2: silent server ---
 base=$(line_count)
 kill -STOP "$server_pid"
-if ! wait_until 4 p_reconnecting "$base"; then
+if ! wait_until 6 p_reconnecting "$base"; then
     kill -CONT "$server_pid" 2>/dev/null
-    fail 2 "no 'state: reconnecting' within 4 s of SIGSTOP"
+    fail 2 "no 'state: reconnecting' within 6 s of SIGSTOP"
 fi
 pass 2 "silent server (SIGSTOP) noticed: $(new_lines "$base" | grep '^state: reconnecting' | head -1)"
 

@@ -514,12 +514,53 @@ class Server:
             else:
                 session.streamer = streamer
                 self.session = session
+                session.supervisor = self._spawn(self._supervise(session))
                 log.info("streaming %s %dx%d@%d to %s", session.mode_name, session.mode["width"],
                          session.mode["height"], session.mode["fps"], peer_ip)
         # A stalled client must never hold up a transition, so the notice goes out after the lock.
         if old is not None and old.owner is not writer:
             await send_quietly(old.owner, {"type": "stopped", "reason": "another client connected"})
         return error
+
+    def _current(self, session):
+        return self.session is not None and self.session.gen == session.gen
+
+    async def _supervise(self, session):
+        """Keep one session's ffmpeg running: restart it, or give up and tell the client."""
+        while True:
+            streamer = session.streamer
+            await asyncio.to_thread(streamer.wait_exit)  # outside the lock; stop() ends it by killing ffmpeg
+            async with self.lock:
+                if not self._current(session):
+                    return
+                reason = streamer.last_stderr()
+                delay = restart_delay(session.restarts, time.monotonic())
+                await asyncio.to_thread(streamer.stop)  # frees the card, threads and socket during the backoff
+                if delay is None:
+                    return await self._give_up(session, with_reason("ffmpeg exited", reason))
+                session.restarts.append(time.monotonic())
+                log.warning("ffmpeg exited for %s (%s); restart %d", session.ip, reason or "no message",
+                            len(session.restarts))
+            await send_quietly(session.owner,
+                               {"type": "error", "message": with_reason("capture restarted", reason)})
+            await self.sleep(delay)  # the lock is free: a takeover or a disconnect may run now
+            async with self.lock:
+                if not self._current(session):
+                    return
+                new = self.streamer_factory(self.config, session.mode, session.ip, session.video_port,
+                                            session.audio_port, session.counters)
+                try:
+                    await start_streamer(new)
+                except Exception as e:
+                    log.error("restart failed for %s: %s", session.ip, e)
+                    return await self._give_up(session, with_reason("ffmpeg exited", reason or str(e)))
+                session.streamer = new
+
+    async def _give_up(self, session, message):
+        """Runs in the supervisor task with the lock held: end the session, then tell its owner."""
+        log.error("giving up on the stream to %s: %s", session.ip, message)
+        await self._stop_locked()
+        self._spawn(send_quietly(session.owner, {"type": "error", "message": message, "fatal": True}))
 
     async def shutdown(self):
         """Refuse new hellos, stop the session (post_stop), then drop every control connection."""

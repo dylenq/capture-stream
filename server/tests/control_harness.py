@@ -62,6 +62,7 @@ class FakeStreamer:
             self.gate.wait(5)
         if self.factory.fail_next:
             self.factory.fail_next -= 1
+            self.stop_calls += 1  # like Streamer.start, a failed start cleans up after itself
             raise FileNotFoundError("ffmpeg")
 
     def stop(self):

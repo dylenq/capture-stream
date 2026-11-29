@@ -353,13 +353,38 @@ final class ConnectionMachineTests: XCTestCase {
         XCTAssertEqual(m.state, .streaming)
     }
 
-    func testNonFatalErrorBeforeFirstOkOnlySetsWarning() {
+    func testNonFatalErrorBeforeFirstOkEndsTheAttemptWithTheServersMessage() {
         var m = M()
         _ = m.handle(.userConnect, now: 0)
         _ = m.handle(.tcpReady(token: m.token), now: 1)
-        let fx = m.handle(.error(token: m.token, message: "card busy", fatal: false), now: 2)
-        XCTAssertEqual(fx, [.setWarning("card busy")])
-        XCTAssertEqual(m.state, .connecting)
+        let fx = m.handle(.error(token: m.token, message: "unknown mode", fatal: false), now: 2)
+        XCTAssertEqual(m.state, .failed("unknown mode"))
+        XCTAssertFalse(hasRetry(fx))
+        XCTAssertTrue(fx.contains(.closeConnection(sayBye: true)))
+        XCTAssertTrue(fx.contains(.releaseReceivers))
+        XCTAssertTrue(fx.contains(.allowDisplaySleep))
+    }
+
+    func testNonFatalErrorWhileReconnectingEndsTheSessionWithTheServersMessage() {
+        var m = streaming()
+        lose(&m, at: 200)
+        _ = m.handle(.retryFired(token: m.token), now: 200.5)
+        _ = m.handle(.tcpReady(token: m.token), now: 200.6)
+        let fx = m.handle(.error(token: m.token, message: "unknown mode", fatal: false), now: 200.7)
+        XCTAssertEqual(m.state, .failed("unknown mode"))
+        XCTAssertFalse(hasRetry(fx))
+        XCTAssertTrue(fx.contains(.releaseReceivers))
+        XCTAssertTrue(fx.contains(.allowDisplaySleep))
+    }
+
+    func testNonFatalErrorAfterOkStillOnlyWarns() {
+        var m = M()
+        _ = m.handle(.userConnect, now: 0)
+        _ = m.handle(.tcpReady(token: m.token), now: 1)
+        _ = m.handle(.ok(token: m.token), now: 2)
+        let fx = m.handle(.error(token: m.token, message: "no frames from the capture card", fatal: false), now: 3)
+        XCTAssertEqual(fx, [.setWarning("no frames from the capture card")])
+        XCTAssertEqual(m.state, .streaming)
     }
 
     func testWarningClearsOnFrameShownAfterError() {

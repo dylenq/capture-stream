@@ -122,7 +122,9 @@ struct ConnectionMachine {
             out += [.resetPipeline, .setWarning(nil), .preventDisplaySleep]
 
         case .error(_, let message, let fatal):
-            if fatal {
+            if fatal || state == .connecting || isReconnecting {
+                // Before the first ok, a non-fatal error is the server refusing our hello (bad mode, custom
+                // size out of range) and it keeps the connection open: say why now instead of timing out.
                 terminate(.failed(message), &out, bye: true)
             } else {
                 warning = (now, nil)

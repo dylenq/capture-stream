@@ -130,8 +130,8 @@ final class FrameAssemblerPackedTests: XCTestCase {
         XCTAssertEqual(done?.skipped, 20)
     }
 
-    /// The memory bound: eight forged first packets each claiming 4096 slices reserve 8 x 4096 x 1380 bytes
-    /// (45,219,840) of zeroed address space and no more partials than the limit.
+    /// The memory bound: eight forged first packets each claiming 4096 slices allocate 8 x 4096 x 1380 bytes
+    /// (45,219,840), which a sparse flood can make fully resident, and no more partials than the limit.
     func testEightPartialsClaiming4096SlicesStayWithinTheBound() {
         var a = FrameAssembler()
         for id in UInt32(1)...12 {

@@ -32,10 +32,10 @@ final class StreamStats {
     func addAudioGap() { locked { audioGaps += 1 } }
     func addAudioSkip() { locked { audioSkips += 1 } }
 
-    func frameShown(captureMicros: UInt64) {
+    func frameShown(captureMicros: UInt64, at now: Double = nowMicros()) {
         locked {
             framesShown += 1
-            videoDelays.append(delayMs(captureMicros))
+            videoDelays.append(delayMs(captureMicros, now: now))
         }
     }
 
@@ -67,8 +67,8 @@ final class StreamStats {
     }
 
     /// Caller holds the lock.
-    private func delayMs(_ captureMicros: UInt64) -> Double {
-        (nowMicros() + clockOffsetMicros - Double(captureMicros)) / 1000
+    private func delayMs(_ captureMicros: UInt64, now: Double = nowMicros()) -> Double {
+        (now + clockOffsetMicros - Double(captureMicros)) / 1000
     }
 
     private func median(_ values: [Double]) -> Double? {

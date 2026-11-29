@@ -2,6 +2,7 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
@@ -10,6 +11,7 @@ permissions:
 jobs:
   server:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     strategy:
       matrix:
         python: ["3.11", "3.13"]
@@ -29,6 +31,7 @@ jobs:
 
   client:
     runs-on: macos-15
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: client

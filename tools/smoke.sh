@@ -34,9 +34,11 @@ trap cleanup EXIT
 # Three free ports, never the defaults 47100-47102 (a real server or the app may hold them).
 read -r control_port video_port audio_port < <("$py" -c '
 import socket
-socks = [socket.socket() for _ in range(3)]
-for s in socks:
-    s.bind(("127.0.0.1", 0))
+# control is TCP on loopback; video and audio are UDP, bound by probe.py on all interfaces
+socks = [socket.socket(), socket.socket(type=socket.SOCK_DGRAM), socket.socket(type=socket.SOCK_DGRAM)]
+socks[0].bind(("127.0.0.1", 0))
+for s in socks[1:]:
+    s.bind(("", 0))
 print(*(s.getsockname()[1] for s in socks))
 for s in socks:
     s.close()

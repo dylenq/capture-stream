@@ -32,13 +32,12 @@ final class StreamStatsTests: XCTestCase {
     func testMedianVideoDelay() {
         let stats = StreamStats()
         let capture: UInt64 = 1_000_000_000
+        stats.setClockOffset(micros: 500)
         for delayMs in [30.0, 10.0, 20.0] {
-            stats.setClockOffset(micros: Double(capture) + delayMs * 1000 - nowMicros())
-            stats.frameShown(captureMicros: capture)
+            // shown at capture + delay on our clock, which runs 0.5 ms behind the server's
+            stats.frameShown(captureMicros: capture, at: Double(capture) + delayMs * 1000 - 500)
         }
-        let delay = stats.snapshot().videoDelayMs
-        XCTAssertNotNil(delay)
-        XCTAssertEqual(delay ?? 0, 20, accuracy: 5)
+        XCTAssertEqual(stats.snapshot().videoDelayMs ?? -1, 20, accuracy: 0.001)
     }
 
     func testNoFramesNoDelay() {

@@ -14,6 +14,7 @@ Python 3.11+, standard library only. Needs ffmpeg with v4l2 and pulse input.
 """
 import argparse
 import asyncio
+import collections
 import json
 import logging
 import os
@@ -146,22 +147,45 @@ def now_us():
     return int(time.time() * 1_000_000)
 
 
+class Counters:
+    """Packet numbering shared by successive Streamers of one session, so a restart keeps counting."""
+
+    def __init__(self):
+        self.frame_id = 0
+        self.audio_seq = 0
+
+
+def with_reason(prefix, reason):
+    """prefix, or "prefix: reason" when there is a reason to give."""
+    return f"{prefix}: {reason}" if reason else prefix
+
+
 class Streamer:
     """One streaming session: an ffmpeg process plus a sender thread per stream."""
 
-    def __init__(self, config, mode, client_ip, video_port, audio_port):
+    def __init__(self, config, mode, client_ip, video_port, audio_port, counters=None):
         self.config = config
         self.mode = mode
         self.video_addr = (client_ip, video_port)
         self.audio_addr = (client_ip, audio_port)
+        self.counters = counters if counters is not None else Counters()
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4 * 1024 * 1024)
         self.proc = None
-        self.threads = []
+        self.threads = []  # started threads only
         self.stopping = threading.Event()
         self.frames_sent = 0
         self.last_frame_time = 0.0
         self.started_at = time.monotonic()
+        self.stderr_tail = collections.deque(maxlen=STDERR_LINES)
+        self.buffer_peak = 0
+        self._stderr_thread = None
+        self._warned = set()  # one warning per stream and kind
+
+    def _warn_once(self, kind, message, *args):
+        if kind not in self._warned:
+            self._warned.add(kind)
+            log.warning(message, *args)
 
     def _inputs(self):
         """ffmpeg input and video-codec arguments for the configured source."""
@@ -181,44 +205,94 @@ class Streamer:
             "-i", self.config["audio_source"],
         ], ["-c:v", "copy"]
 
-    def start(self):
-        audio_r, audio_w = os.pipe()
+    def _command(self, audio_w):
         inputs, video_codec = self._inputs()
-        cmd = [
-            "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-fflags", "nobuffer",
+        return [
+            FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin", "-fflags", "nobuffer",
             *inputs,
             "-map", "0:v", *video_codec, "-flush_packets", "1", "-f", "mjpeg", "pipe:1",
             "-map", "1:a", "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2",
             "-flush_packets", "1", "-f", "s16le", f"pipe:{audio_w}",
         ]
-        log.info("starting ffmpeg: %s", " ".join(cmd))
-        self.proc = subprocess.Popen(
-            cmd, stdout=subprocess.PIPE, pass_fds=(audio_w,), start_new_session=True
-        )
-        os.close(audio_w)
-        self.threads = [
-            threading.Thread(target=self._video_loop, args=(self.proc.stdout.fileno(),), daemon=True),
-            threading.Thread(target=self._audio_loop, args=(audio_r,), daemon=True),
-        ]
-        for t in self.threads:
-            t.start()
 
-    def stop(self):
-        self.stopping.set()
-        if self.proc and self.proc.poll() is None:
-            os.killpg(self.proc.pid, signal.SIGTERM)
+    def start(self):
+        audio_r = audio_w = audio_stream = None
+        handed = []  # streams a started reader thread now owns and closes
+        try:
+            audio_r, audio_w = os.pipe()
+            cmd = self._command(audio_w)
+            log.info("starting ffmpeg: %s", " ".join(cmd))
+            self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                         pass_fds=(audio_w,), start_new_session=True)
+            os.close(audio_w)
+            audio_w = None
+            audio_stream = os.fdopen(audio_r, "rb", buffering=0)
+            audio_r = None
+            for target, stream in ((self._video_loop, self.proc.stdout),
+                                   (self._audio_loop, audio_stream),
+                                   (self._stderr_loop, self.proc.stderr)):
+                t = threading.Thread(target=target, args=(stream,), daemon=True)
+                t.start()
+                handed.append(stream)
+                self.threads.append(t)
+                if target == self._stderr_loop:
+                    self._stderr_thread = t
+        except BaseException:
+            for fd in (audio_r, audio_w):
+                if fd is not None:
+                    os.close(fd)
+            self._release()
+            for stream in (self.proc.stdout, self.proc.stderr) if self.proc else ():
+                if stream not in handed:
+                    stream.close()
+            if audio_stream is not None and audio_stream not in handed:
+                audio_stream.close()
+            raise
+
+    def _terminate(self):
+        """End the ffmpeg process group and reap it. Safe to call again."""
+        p = self.proc
+        if p is None:
+            return
+        if p.poll() is None:
             try:
-                self.proc.wait(timeout=3)
+                os.killpg(p.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                p.wait(timeout=3)
             except subprocess.TimeoutExpired:
-                os.killpg(self.proc.pid, signal.SIGKILL)
-                self.proc.wait()
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                p.wait()
+
+    def _release(self):
+        # Order matters: the readers close their own descriptors when ffmpeg dies; the socket
+        # goes last so no sender thread is still in sendto when it closes.
+        self.stopping.set()
+        self._terminate()
         for t in self.threads:
             t.join(timeout=2)
         self.sock.close()
+
+    def stop(self):
+        self._release()
         log.info("stopped after %d frames", self.frames_sent)
 
     def alive(self):
         return self.proc is not None and self.proc.poll() is None
+
+    def wait_exit(self):
+        """Block until ffmpeg exits and its stderr is fully read; return the exit code."""
+        code = self.proc.wait()
+        if self._stderr_thread is not None:
+            self._stderr_thread.join(timeout=2)
+        return code
+
+    def last_stderr(self):
+        return self.stderr_tail[-1] if self.stderr_tail else ""
 
     def _send_frame(self, frame_id, frame):
         captured = now_us()
@@ -228,49 +302,76 @@ class Streamer:
             header = VIDEO_HEADER.pack(b"CV", PROTOCOL_VERSION, 0, frame_id, index, count, captured)
             try:
                 self.sock.sendto(header + payload, self.video_addr)
-            except OSError as e:
-                log.warning("video send failed: %s", e)
+            except Exception as e:
+                self._warn_once("video send", "video send failed: %s", e)
                 return
         self.frames_sent += 1
         self.last_frame_time = time.monotonic()
 
-    def _video_loop(self, fd):
+    def _video_loop(self, stream):
         # ffmpeg writes the card's JPEGs back to back. A frame ends at its EOI marker, which
         # can't occur inside JPEG data; some cards omit it, so the next SOI also ends a frame.
         buf = bytearray()
-        frame_id = 0
-        while not self.stopping.is_set():
-            chunk = os.read(fd, 262144)
-            if not chunk:
-                break
-            buf += chunk
-            for frame in split_frames(buf):
-                frame_id = (frame_id + 1) & 0xFFFFFFFF
-                self._send_frame(frame_id, frame)
+        try:
+            fd = stream.fileno()
+            while not self.stopping.is_set():
+                chunk = os.read(fd, 262144)
+                if not chunk:
+                    break
+                buf += chunk
+                self.buffer_peak = max(self.buffer_peak, len(buf))
+                for frame in split_frames(buf):
+                    self.counters.frame_id = (self.counters.frame_id + 1) & 0xFFFFFFFF
+                    self._send_frame(self.counters.frame_id, frame)
+                if len(buf) > MAX_FRAME_BUFFER:
+                    buf.clear()
+                    self._warn_once("overflow", "no JPEG frame boundary in %d bytes; discarding",
+                                    MAX_FRAME_BUFFER)
+        except Exception as e:
+            log.warning("video reader failed: %s", e)
+        finally:
+            stream.close()
         log.info("video stream ended")
 
-    def _audio_loop(self, fd):
+    def _audio_loop(self, stream):
         buf = bytearray()
-        seq = 0
-        while not self.stopping.is_set():
-            chunk = os.read(fd, 65536)
-            if not chunk:
-                break
-            buf += chunk
-            read_at = now_us()
-            chunks = len(buf) // AUDIO_CHUNK
-            for i in range(chunks):
-                # the newest chunk was captured ~5 ms before it was read; older ones earlier still
-                captured = read_at - int((chunks - i) * AUDIO_CHUNK_SECONDS * 1_000_000)
-                seq = (seq + 1) & 0xFFFFFFFF
-                header = AUDIO_HEADER.pack(b"CA", PROTOCOL_VERSION, 0, seq, captured)
-                try:
-                    self.sock.sendto(header + bytes(buf[i * AUDIO_CHUNK:(i + 1) * AUDIO_CHUNK]), self.audio_addr)
-                except OSError as e:
-                    log.warning("audio send failed: %s", e)
-            del buf[:chunks * AUDIO_CHUNK]
-        os.close(fd)
+        try:
+            fd = stream.fileno()
+            while not self.stopping.is_set():
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    break
+                buf += chunk
+                read_at = now_us()
+                chunks = len(buf) // AUDIO_CHUNK
+                for i in range(chunks):
+                    # the newest chunk was captured ~5 ms before it was read; older ones earlier still
+                    captured = read_at - int((chunks - i) * AUDIO_CHUNK_SECONDS * 1_000_000)
+                    self.counters.audio_seq = (self.counters.audio_seq + 1) & 0xFFFFFFFF
+                    header = AUDIO_HEADER.pack(b"CA", PROTOCOL_VERSION, 0, self.counters.audio_seq, captured)
+                    try:
+                        self.sock.sendto(header + bytes(buf[i * AUDIO_CHUNK:(i + 1) * AUDIO_CHUNK]),
+                                         self.audio_addr)
+                    except Exception as e:
+                        self._warn_once("audio send", "audio send failed: %s", e)
+                del buf[:chunks * AUDIO_CHUNK]
+        except Exception as e:
+            log.warning("audio reader failed: %s", e)
+        finally:
+            stream.close()
         log.info("audio stream ended")
+
+    def _stderr_loop(self, stream):
+        try:
+            for raw in iter(stream.readline, b""):
+                line = raw.decode("utf-8", errors="replace").strip()
+                if line:
+                    self.stderr_tail.append(line)
+                    log.warning("ffmpeg: %s", line)
+        except Exception as e:
+            log.warning("stderr reader failed: %s", e)
+        finally:
+            stream.close()
 
 
 class Server:

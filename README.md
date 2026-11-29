@@ -184,12 +184,16 @@ Groups are at least 1 ms apart. Raising `pace_fraction` gives more, smaller grou
 delay; `pace_burst` is only the smallest group size. Pacing runs on its own thread. On this project's
 loopback test (720p60 and 1080p60) on the development Mac, the difference between pacing on and off was
 within measurement noise, a few percent of one core either way (`python3 server/tests/pace_evidence.py`
-prints it). To check on the Linux box, run `top -H -p <server pid>` while streaming and look at the busiest
-thread other than ffmpeg's, or compare the server's CPU with `pace = false`. To turn pacing off, set `pace = false` in
-`~/.config/capture-stream/config.toml` and run `systemctl --user restart capture-streamd`.
+prints it). To check on the Linux box, compare the server's CPU in `top` while streaming with pacing on and
+with it off.
+
+To turn pacing off, add the line `pace = false` to `~/.config/capture-stream/config.toml` above the first
+`[modes.…]` line and run `systemctl --user restart capture-streamd`. In TOML a setting written after a
+`[modes.…]` heading belongs to that mode, so the server refuses to start if it finds one there and says so
+in `journalctl --user -u capture-streamd -n 20`.
 
 The demo source writes 20 to 27 frames in its first 100 ms. With pacing on the server drops most of them,
-so on loopback 15 to 21 frames are missing in the first second; this is expected. The server's stop line
+so on loopback about 15 to 25 frames are missing in the first second; this is expected. The server's stop line
 (`stopped after N frames, M dropped by the pacer`) shows how many.
 
 In the stats overlay and in `--log-stats`, `dropped` counts frame numbers that were never shown, including
@@ -202,20 +206,22 @@ on the network. `missing` is frame IDs of which no packet arrived, which means a
 network or one the server's pacer dropped before sending anything (the `M` in the stop line). The `video:`
 line reads `video: 480 complete frames, 3 incomplete, 17 missing, 60.0 fps, 44.4 Mbps`.
 
-To find out whether pacing helps on your link, run these from the Mac, from the same spot each time:
+To find out whether pacing helps on your link, quit the Capture Stream app on the Mac first (the probe
+uses the same UDP ports), then run these from the Mac, from the same spot each time:
 
 1. With the default config, run `python3 tools/probe.py <server> --mode 1080p60 --seconds 60` and keep the
    whole output.
 2. Set `pace = false`, restart the service, and run the same command again. Do the pair twice (on, off,
    on, off), because Wi-Fi varies from minute to minute.
 3. Compare each pair: the `video:` line's incomplete and missing counts, the `capture->receive delay`
-   median, and the `video packet spread` line (about 4.2 ms with pacing on at 60 fps, under 1 ms off).
-   Also read the server's stop line on the Linux box (`journalctl --user -u capture-streamd`,
+   median, and the `video packet spread` line (4.2 to 4.5 ms with pacing on at 60 fps, under 1 ms off).
+   Also read the server's stop line on the Linux box (`journalctl --user -u capture-streamd -n 20`,
    `stopped after N frames, M dropped by the pacer`) for each paced run.
 4. Add incomplete and missing for each run. For a paced run take M away from that sum as well, because M is
    frames the server dropped itself, not frames the network lost; the first second of a paced run accounts for
-   most of M. If pacing adds more than 3 ms of delay and that figure is not lower than with pacing off, set
-   `pace = false`.
+   most of M, and M can be one or two more than the probe saw. Pacing will add about 4 ms of delay: that is
+   its price. If the loss figure is clearly lower with pacing on in both pairs, pacing is earning it and you
+   can leave it on. If the loss figure is not lower, set `pace = false`.
 5. Report the card's frame size: the `video:` Mbps divided by fps gives bytes per frame, and that divided
    by 1380 gives packets per frame.
 

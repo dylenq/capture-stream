@@ -50,7 +50,7 @@ FPS = 60
 SPREAD_BELOW_PLAN = 0.8  # paced median spread at least this much under the planned spread
 SPREAD_ABOVE_PLAN = 1.5  # and at most this many ms over it
 UNPACED_SPREAD_MAX = 1.5  # ms
-START_UP_FRAMES = 25  # complete frames the paced run may be short of the unpaced run
+START_UP_FRAMES = 35  # complete frames the paced run may be short of the unpaced run (16 to 24 measured)
 INCOMPLETE_MAX = 3  # frames partly received that loopback may show with pacing on or off
 DROP_SLACK = 3  # frames by which the server's pacer-drop count and probe's missing count may differ
 

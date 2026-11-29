@@ -1,8 +1,8 @@
 ---
 phase: 04-wi-fi-stream-quality
-verified: 2026-11-29T00:00:00Z
+verified: 2026-11-29T16:05:21Z
 status: human_needed
-score: 4/4 roadmap success criteria verified on loopback and in tests; the goal's real-link outcome is unproven (1 human item)
+score: 4/4 roadmap success criteria verified on loopback and in tests; all 5 fix-round claims verified by own runs; the goal's real-link outcome is unproven (1 human item); 7 documentation warnings
 covered_files:
   - .planning/phases/04-wi-fi-stream-quality/04-01-PLAN.md
   - .planning/phases/04-wi-fi-stream-quality/04-01-SUMMARY.md
@@ -26,171 +26,162 @@ covered_files:
   - server/tests/test_config.py
   - server/tests/test_pacer.py
   - server/tests/test_pacer_child.py
+  - server/tests/test_probe.py
   - server/tests/test_wire_golden.py
   - tools/probe.py
   - tools/smoke.sh
-covered_digest: "v2:sha256:d2becdabae88ad49903590145c840cc09c626997c83fe050b194d609b5a1a911"
+covered_digest: "v2:sha256:92fd0ffe251e7012277d3c11a5a7d8e2d3e9a1ab467ce485e2138d73f60db1ac"
 behavior_unverified: 0
 overrides_applied: 0
+re_verification:
+  previous_status: human_needed
+  previous_score: 4/4 on loopback (written at dec9e5a)
+  gaps_closed:
+    - "WR-01 pacer exception left ffmpeg running with no video (d8525c3)"
+    - "WR-02 stale wake could turn a wait into a spin (bc269b4)"
+    - "WR-04 probe 'incomplete' counted frames that were never sent (67d0e26)"
+    - "WR-03 and WR-05, IN-03: doc wording on resident memory, CPU cost, incomplete vs dropped (aca9beb, 8686f45, 235549e)"
+    - "IN-04 pace_evidence could orphan ffmpeg on its kill path (67d0e26)"
+  gaps_remaining: []
+  regressions: []
 human_verification:
   - test: "Run the two-pair Wi-Fi measurement in 04-UAT.md item 1 (pace on, off, on, off; `python3 tools/probe.py <server> --mode 1080p60 --seconds 60` from the Mac on the real link, with the Linux box's `journalctl --user -u capture-streamd` stop line)."
-    expected: "Pacing lowers the incomplete count and adds 3 ms of delay or less (leave it on), or adds more than 3 ms and does not lower incomplete (set `pace = false` and reconsider the default)."
+    expected: "Pacing lowers the network loss (incomplete plus missing, minus the pacer's own drops M) and adds a delay the owner accepts (leave it on), or does not lower it (set `pace = false` and reconsider the default)."
     why_human: "No Wi-Fi link and no capture card exist here. Loopback cannot lose packets to Wi-Fi buffers, so whether a 1080p frame survives a Wi-Fi link better with pacing is not measurable by the verifier."
 ---
 
 # Phase 4: Wi-Fi stream quality Verification Report
 
 **Phase Goal:** A 1080p frame survives a Wi-Fi link, with fewer per-frame copies and visible loss reporting
-**Verified:** 2026-11-29
+**Verified:** 2026-11-29T16:05:21Z
+**Local HEAD:** 4cec9ab (the two commits after 8bd1e38 change only `.claude/CLAUDE.md`, `.planning/codebase/` and `.planning/graphs/`; no source, test, script or doc file of the phase)
 **Status:** human_needed
-**Re-verification:** No, initial verification
+**Re-verification:** Yes, after the fix round d8525c3 to e84e7ab. Every figure below is from this run, not from the earlier report, the review or the SUMMARY files.
 
 ## Plain statement about the goal
 
-The mechanism is built, switchable, measured on loopback and reported. The goal's real-world outcome, "a 1080p frame survives a Wi-Fi link", is **unproven until the owner runs 04-UAT.md item 1** on the real link. Loopback has no loss mechanism, so every loopback figure below shows that pacing does what it is designed to do (spread packets, never queue), not that it helps on Wi-Fi. The only thing keeping this from `passed` is that owner measurement.
+The mechanism is built, switchable, measured on loopback and reported, and the fix round does what its commit messages say. The goal's real-world outcome, "a 1080p frame survives a Wi-Fi link", is **unproven until the owner runs 04-UAT.md item 1**: loopback has no loss mechanism, so every loopback figure shows that pacing does what it is designed to do (spread packets, never queue), not that it helps on Wi-Fi. That is the single human verification item. Separately, the owner's procedure has two defects that could make that measurement misleading (W1 and W2 below); they are documentation fixes, not code.
 
-## Goal Achievement
+## Goal Achievement: the four roadmap criteria (re-established briefly)
 
-### Observable Truths (ROADMAP success criteria)
+Real demo server (`capture-streamd.py --demo`, ffmpeg) on free loopback ports, probe and receiver on non-default `--video-port` / `--audio-port`, 1080p60.
 
-| # | Truth | Status | Evidence |
-|---|-------|--------|----------|
-| 1 | Packets of each frame are spread over part of the frame interval; a late frame is dropped or sent unpaced, never queued | VERIFIED (loopback) | See "Criterion 1" below: spread 4.36 ms vs planned 4.17 ms, groups spaced about 1.05 ms, delay flat, zero frame IDs lost after the first second, slot holds at most one frame under a slow sender and a 1 ms source |
-| 2 | `pace` in the config turns pacing off and the stream behaves as before | VERIFIED | `len(threads)` is 3 with `pace = false` and 4 with it on, spread 0.5 ms, bytes identical to the pre-phase format for six frame sizes, invalid values exit 2 with one message line |
-| 3 | Overlay and `--log-stats` show the count of frames lost to missing packets, separate from local drops | VERIFIED | Scratch XCTest: K=7 frames missing one packet, M=5 missing entirely gives `incomplete 7`, `dropped 12`; both strings carry the two figures |
-| 4 | Packets sent without a header+payload copy; client assembles each frame in one buffer; Phase 1 golden and Phase 3 reassembly tests pass | VERIFIED | `sendmsg([header, memoryview slice])`; scratch XCTest shows packed layout and fallback give bytes identical to a reference join; golden and `FrameAssemblerTests` pass |
+| # | Truth | Status | Evidence (this run) |
+|---|-------|--------|---------------------|
+| 1 | Packets of each frame spread over part of the frame interval; a late frame is dropped or sent unpaced, never queued | VERIFIED (loopback) | Own receiver, 30 s paced: first-to-last datagram per frame median 4.48 ms (p90 4.50, max 6.50); planned 0.25 x 16.667 = 4.17 ms. Unpaced 10 s: 0.49 ms. Delay of the last datagram, first vs last quarter: 4.54 vs 4.54 ms, slope +0.0001 ms/s over 30 s (flat). Frame IDs missing after the first second: 0. Slot never holds more than one frame (stress below) |
+| 2 | `pace` in the config turns pacing off and the stream behaves as before | VERIFIED | Smoke with `pace = false`: exit 0, 321 complete, 0 incomplete, 0 missing, spread 0.6 ms, delay 0.9 ms. Invalid values each exit 2 with one message line: `pace = "yes"`, `pace_fraction = 0`, `1.5`, `"0.5"`, `pace_burst = 0`, `65`, `true`. Accepted: `pace = true`, `pace_fraction = 0.9` and `0.01`, `pace_burst = 1` and `64` |
+| 3 | Overlay and `--log-stats` show the count of frames lost to missing packets, separate from local drops | VERIFIED | Client code is unchanged since dec9e5a except FrameAssembler comments (diff read: comment lines only); `swift test` 116 tests, 0 failures, includes the stats and pipeline tests the earlier report exercised |
+| 4 | Send without a header+payload copy; client assembles each frame in one buffer; Phase 1 golden tests and Phase 3 reassembly tests pass | VERIFIED | `sendmsg([header, view[a:b]])` at `server/capture-streamd.py:424`; `FrameAssemblerTests.swift` has 0 commits since bf02ba7; `test_wire_golden.py` since bf02ba7 only gained the payload-size tests and a fake socket with `sendmsg` in place of `sendto` (no golden byte or assertion edited); `WireTests.swift` only gained `testVideoPayloadSizeIs1380`; all pass |
 
-**Score:** 4/4 criteria verified on loopback and in tests; 0 behavior-unverified truths; real-link outcome pending (human item).
+**Score:** 4/4 criteria verified; 0 behavior-unverified truths. The real-link outcome is the human item.
 
-### Criterion 1: pacing (own evidence, not the project's tests)
+## Test and script runs
 
-Own receiver (`scratchpad/verify4/recv.py`) on free loopback ports, demo source, 1080p60, default config, 32 s:
-
-| Measure | Result | Reading |
+| Check | Command | Result |
 |---|---|---|
-| First-to-last datagram per frame, median over about 1855 steady frames | 4.36 ms (p90 4.40, max 7.3 to 7.8) | Planned `0.25 * 16.667 = 4.17 ms`; 0.2 ms over is the 50 microsecond yield plus group timing |
-| Same, `pace = false` | 0.57 ms (p90 0.79) | Back to back, as before |
-| Group layout of one frame (68 datagrams) | 5 groups of about 17, offsets 0.0, 1.2, 2.2, 3.2, 4.3 ms | Spaced groups, not one burst; inter-datagram gap p99 is 1.04 ms, 93 percent of gaps are under 0.05 ms (inside a group) |
-| Delay of last datagram, first quarter vs last quarter | 4.46 ms vs 4.46 ms; slope -0.0012 and +0.0014 ms/s over 31 s | Flat, no drift |
-| Frame IDs missing after the first second | 0 in both 32 s runs | |
-| Server stop line | `stopped after 1924 frames, 21 dropped by the pacer`, and `1928 frames, 15 dropped`; all 14 missing IDs in the second run fall in the first second | The accepted demo ffmpeg start-up burst |
+| Python suite | `perl -e 'alarm shift; exec @ARGV' 300 python3 -X dev -W error -m unittest discover -s server/tests -t server` | Ran 206 tests, OK, 0 skipped, exit 0 (was 191 at dec9e5a) |
+| Swift release build | `swift build -c release` | Build complete, exit 0 |
+| Swift tests | `swift test` | 116 tests, 1 skipped (the opt-in `FRAME_BENCH` benchmark), 0 failures, 0 "WARNING: ThreadSanitizer" lines |
+| Swift tests, thread sanitizer | `swift test --sanitize=thread` | 116 tests, 1 skipped, 0 failures, 0 "WARNING: ThreadSanitizer" lines |
+| Smoke, default config | `tools/smoke.sh` | exit 0; 297 complete, 0 incomplete, 21 missing, spread 4.4 ms, delay 4.7 ms |
+| Smoke, pacing off | `SMOKE_TOML_EXTRA='pace = false' tools/smoke.sh` | exit 0; 321 complete, 0 incomplete, 0 missing, spread 0.6 ms, delay 0.9 ms |
+| `pace_evidence.py` | alarm 300 | exit 0; table below |
+| `client/scripts/e2e-reconnect.sh` | `lsof -nP -iUDP:47101 -iUDP:47102` empty at that moment, alarm 600 | exit 0; PASS steps 1, 2, 2b, 3, 4; "every recorded pid is gone" |
+| CI | `gh pr checks 1` | server (3.11), server (3.13), client all pass, run 46281210343, for head commit 8bd1e38 (the remote head). Local HEAD 4cec9ab is 2 commits ahead and unpushed; those commits touch no source |
 
-Late-frame behaviour, driven through the server's own `FrameSlot` and `_pace_loop` with a recording socket (`scratchpad/verify4/slot_exp.py`, no source edited):
+`pace_evidence.py` output (planned spread 4.17 ms, start-up allowance 25 frames), exit 0:
+
+```
+mode     pacing complete incompl missing   fps   Mbps dg/frame  spread    p90  delay  sent pacer-dropped server CPU %
+720p60   on          715       0      23  59.6   25.8     38.7   4.40m  4.50m   4.7m   715            24         67.7
+720p60   off         740       0       0  61.7   26.7     38.6   0.70m  1.00m   1.0m   741             -         70.4
+1080p60  on          723       0      17  60.2   44.2     65.6   4.50m  4.50m   4.6m   723            17         78.1
+1080p60  off         739       0       0  61.6   45.1     65.4   0.60m  0.70m   0.7m   740             -         75.2
+pacer CPU estimate at 720p60: -2.6 percent of one core (server and ffmpeg, on minus off; includes noise of a few percent)
+pacer CPU estimate at 1080p60: +2.8 percent of one core (server and ffmpeg, on minus off; includes noise of a few percent)
+```
+
+No process of mine is left (checked by pid and with `pgrep`; ports 47101 and 47102 free afterwards).
+
+## What changed: own evidence (scratch scripts in `scratchpad/verify4b/a/`, no repo file edited)
+
+### (a) Pacer failure ends ffmpeg and the supervisor recovers: VERIFIED
+
+Real `Streamer` with the stand-in ffmpeg from `control_harness.py`, `pace_plan` patched to raise on the 4th frame:
 
 | Case | Result |
 |---|---|
-| Slow sender (2 ms per datagram, a frame needs far more than the 16.7 ms interval), new frame every 16.7 ms, 180 frames | 166 dropped whole by the slot, 13 started, 12 whole and 1 cut by stop, 1 accounted for by the frame still in the slot; send order monotone; every non-last slice 1380 bytes; the slot never held more than one frame; max inter-send gap 2.76 ms equals the sender's own delay, so the pacer added no waits |
-| Faster-than-pacing source, a frame every 1 ms, 3000 frames | 3 dropped by the slot, 2997 started, 2996 whole, 1 cut by stop; median frame duration 1.02 ms, so with a newer frame waiting the rest of the old frame went out at once (one max gap of 4.6 ms seen on a busy machine) |
-| 60 fps source, instant sender | 180 of 180 whole, none dropped, frame duration 4.33 ms |
+| Wait after the failure | ffmpeg gone 0.192 s after start (returncode -9, pid no longer alive); pacer thread ended; `stop()` took 0.000 s; a second `stop()` took 0.000 s and did not raise; socket closed (`fileno() == -1`); descriptor listing equal to before; no extra thread; no child left (`waitpid` raises `ChildProcessError`). One log record "video pacer failed" with a traceback |
+| `stop()` called during the failure (10 ms into the failing `pace_plan` call) | returned in 0.043 s, no hang, no raise; ffmpeg, pacer and threads gone, descriptors equal, no child |
+| `stop()` called just after the failure | 0.000 s; same clean state |
+| Through a real `Server`, first streamer's pacer raises | client received `ok`, then `error: capture restarted: ...` (no `fatal`); second streamer made, its own pacer sent frames (41 frames, datagrams arrived); first ffmpeg returncode -9; after shutdown no thread, no descriptor, no child left |
+| Through a real `Server`, every pacer raises | `ok`, three `capture restarted` errors, then `error: ffmpeg exited: ...` with `fatal: true`; 4 streamers made (start plus 3 restarts), all ffmpeg killed (-9); nothing left |
+| Ordinary send failure, destination port 0 | log "video send failed: [Errno 49] Can't assign requested address" once; after 1.5 s ffmpeg alive, pacer alive; clean stop, descriptors equal |
+| Ordinary send failure, 203.0.113.1 | ffmpeg and pacer alive after 1.5 s, 124 frames sent; clean stop |
 
-A late frame is dropped whole by the one-frame newest-wins slot, or finished without gaps when a newer one waits. Nothing queues.
+Code read: `_end_after_pacer_failure` returns when `stopping` is set (a stop is already ending ffmpeg), closes the slot, signals only when `p.poll()` is None (a reaped pid is never signalled) and tolerates `ProcessLookupError` and `PermissionError`; it never joins itself. The repository's `PacerFailureTest` and `PacerFailureSupervisedTest` (in the 206) cover the same ground with mocks.
 
-### Criterion 2: the `pace` switch
+### (b) Stale wake and the slot: VERIFIED
 
-- Thread count with the real `Streamer.start()` on the demo source: pace on gives `_video_loop`, `_audio_loop`, `_stderr_loop`, `_pace_loop` (4); pace off gives the first three (3).
-- Bytes: for frame sizes 1, 1380, 1381, 2760, 138241 and 150000, the datagrams from `_send_frame` (pace off) and from `_pace_loop` (pace on) both equal the pre-phase construction `VIDEO_HEADER.pack(...) + frame[i*1380:(i+1)*1380]` exactly, with the same capture time injected. The paced path does not change the headers or the split.
-- Config validation: `pace = "yes"`, `pace_fraction = 0`, `pace_fraction = 1.5`, `pace_burst = 0`, `pace_burst = 65` each exit with status 2 and one message line (`capture-streamd: pace must be true or false`, and so on, after the normal "loaded config" info line). `pace = true` and `pace_fraction = 0.9` are accepted.
-- `smoke.sh` with `SMOKE_TOML_EXTRA='pace = false'`: exit 0, 321 complete, 0 incomplete, spread 0.5 ms.
+- Injected clock, wake set with nothing pending right after `take`: the first `pace_sleep` returned at once (stale), the wait resumed, and the five groups went out at 0.0, 1.05, 2.09, 3.13, 4.18 ms, identical to the control run without a stale wake (plan offsets 0, 1.04, 2.08, 3.12, 4.17). 24 yields in both, so no spin. With the wake made stale again after every sleep: still 4 sleeps, 24 yields, same send times.
+- A real pending frame (put during the first wait) still cuts the wait: all five groups of frame 1 went out at clock 0.0, then frame 2's groups went out on their own deadlines (0.0 to 4.18 ms), 61 datagrams each, 2 frames sent.
+- Stress: 50,000 puts against a taker and a third thread sampling under the slot lock 417,997 times: 3,830 taken, 46,169 dropped (sum 49,999, the one pending frame discarded by `close`), taken IDs strictly increasing, maximum frames held 1, and the invariant "`wake` is set iff a frame is pending" violated 0 times. A second run of 75,274 back-to-back real `_wait_until` calls against a producer that hammers `put` finished without a stall.
+- Pacer thread CPU, 60 fps of 61-datagram frames (about 1080p size) for 6 s on loopback, three rounds: 10.7, 11.1 and 11.5 percent of one core (`time.thread_time()`), against 10.3, 9.5 and 10.8 percent for sending the same datagrams unpaced; pacing adds 0.4 to 1.6 points. Almost all of the figure is `sendmsg` cost the unpaced path pays too. No frame was dropped by the slot (360 of 360 whole).
 
-### Criterion 3: loss reporting, and what each figure means
+### (c) The probe's two figures: VERIFIED
 
-Scratch XCTest through `VideoPipeline.handle` and the real `FrameAssembler`, 100 four-slice frames, 7 missing one packet, 5 missing entirely, each followed by a complete frame: 88 shown, `incompleteTotal` 7, `droppedTotal` 12. Output strings:
+- Scripted sender (own fake control server plus UDP sender), frame IDs 1 to 120, six frames lacking exactly one datagram (10, 25, 26, 40, 41, 77), five IDs never sent (5, 6, 7, 50, 90), plus a trailing partial frame 121: probe printed `video: 109 complete frames, 6 incomplete, 5 missing` (109 = 120 - 6 - 5, and the trailing partial outside the span is not counted).
+- Real demo server, pacing on, 1080p60, 32 s: probe `0 incomplete, 16 missing`; server stop line `stopped after 1922 frames, 16 dropped by the pacer`. Missing equals the pacer count and incomplete is zero. Smoke: `0 incomplete, 21 missing`. In `pace_evidence.py`: 720p60 missing 23 against pacer-dropped 24, 1080p60 17 against 17 (the probe counts only between its first and last complete frame; the script allows a slack of 3).
 
-- Overlay: `dropped 12/s, 12 total · incomplete 7/s, 7 total`
-- `--log-stats`: `fps 0.0  mbps 70.9  dropped 12 (12 total)  incomplete 7 (7 total)  video -  audio -  gaps 0  skips 0`
+### (d) Documentation checked against code and measurements
 
-How to read them (confirmed by the code and by README lines 192 to 195):
+Correct: defaults 0.25 and 4 and limits above 0 to 0.9 and 1 to 64 (README table, example config, `validate_config`, runtime acceptance and rejection above); 1 ms minimum gap in the plan (`pace_plan`: gaps 1.04 ms for a 4.17 ms spread, groups grow instead of shrinking the gap); added delay about 4 ms at 60 fps (measured 4.5 to 4.7 ms paced against 0.6 to 1.0 ms unpaced, so about 3.9 ms more); CPU statement "within measurement noise, a few percent of one core either way" (measured -2.6, +2.8 and +0.4 to +1.6 points); the probe line format `video: N complete frames, X incomplete, Y missing, F fps, B Mbps` and the README's meaning of incomplete, missing and dropped (matches `frame_loss` and the 6/5 test); CLAUDE.md's pacer-failure and probe notes (38 lines, under the plan's 45); the server module docstring on `capture_us` and an unchanged wire format; the FrameAssembler resident-memory comment (16 KB pages, 1 slice in 12, about 2,700 packets, 45 MB: arithmetic checks).
 
-- **dropped** counts frame numbers that were never shown: frames lost entirely (M), frames lost to a missing packet (K), and frames the server's pacer dropped. It is K + M here, so it includes the incomplete frames.
-- **incomplete** is the part of dropped where some packets arrived but not all (K). It is only reported when a later frame completes, so it does not move during a total outage.
-- Therefore `dropped - incomplete` is whole frames that never arrived or were never sent (including pacer drops); `incomplete` points at packet loss inside a frame.
+## Documentation warnings (non-blocking for the four criteria; fix before the owner relies on the procedure)
 
-### Criterion 4: copies
+- **W1 (affects the owner's measurement): `pace = false` can be silently ignored.** `install.sh` copies the example config only when `config.toml` does not exist, so an owner with an earlier `config.toml` has no pace keys. Neither README nor 04-UAT says where to put the line. Appended at the end of such a file it lands inside the last `[modes.*]` table. I ran it: the server starts without a message and `load_config` gives `pace = True`. The "off" runs would then be paced. README and 04-UAT should say "put it above the first `[modes.*]` heading" and that a correct "off" run shows `video packet spread` under 1 ms.
+- **W2 (affects the decision): the rule's "leave it on" branch cannot be reached with the defaults.** The rule (approved plan D-25) says set `pace = false` if pacing adds more than 3 ms and does not lower the loss, and leave it on if it lowers the loss and adds 3 ms or less. The designed cost is up to `0.25 x 16.7 = 4.17 ms` and measured +3.9 ms at 1080p60, so on a link like loopback the second branch never applies, and "lowers the loss but adds 3 to 4 ms" has no instruction. The owner should be told what to do in that case (the approved rule is silent; this is a decision for the owner or the plan, not a code defect).
+- **W3: start-up drop ranges are narrower than measured.** README says 15 to 21 frames missing in the first second; 04-UAT says 19 to 21. This run saw 16, 17, 20, 21, 23 and 24 (720p60 gave 23 and 24). `START_UP_FRAMES = 25` in `pace_evidence.py` leaves a margin of one frame over the 24 seen, so the script can fail on a busier machine.
+- **W4: spread figure.** README and 04-UAT say "about 4.2 ms" with pacing on; measured 4.4 to 4.5 ms (median and p90). 04-UAT's alarm threshold "well above 4.5 ms" sits right at the loopback figures, so "well above" needs a number.
+- **W5: 04-UAT item 5 (first CI run) is stale.** CI already passed on Python 3.11, 3.13 and the client job for 8bd1e38 (run 46281210343); the item can be ticked.
+- **W6: loss arithmetic edge.** The decision rule subtracts M (the whole run's pacer drops) from the probe's incomplete plus missing, but the probe counts only between its first and last complete frame, so M can exceed the probe's share by one or two (24 against 23 seen). 04-UAT also says "the probe counts from the first frame"; it counts from the first complete frame. No instruction for a negative result.
+- **W7: smaller usability points in item 1.** The procedure never says to quit the Mac app first (it holds UDP 47101 and 47102; the probe would fail to bind, and its `hello` would take over the app's session). "Busiest thread other than ffmpeg's" is confusing because `top -H -p <server pid>` does not list ffmpeg and the threads are unnamed (the pacer is the busiest by far, and most of its figure is the send cost the unpaced path also pays). Journal command `journalctl --user -u capture-streamd` needs `-n` or `--since` to find the stop line quickly.
 
-- Server: `_send_datagrams` calls `self.sock.sendmsg([header, view[a:b]], (), 0, addr)` with a `memoryview` of the frame; no `header + payload` anywhere in the video path. The recording socket in `slot_exp.py` asserts exactly two buffers per call and that the second is a `memoryview`. `split_frames` still returns one `bytes` copy per frame, by design.
-- Client: scratch XCTest through `FrameAssembler` with the layout indicator `isPacked` and the `packedFrames` / `fallbackFrames` counters, five-slice frames, each in order, reversed and shuffled with duplicates whose bytes differ (first copy wins):
-  - conforming frame: bytes equal a straightforward join in all three orders, `packed = 1, fallback = 0`;
-  - a short middle slice, and an oversize slice: bytes equal the reference in all three orders, `packed = 0, fallback = 1` (the frame is moved to per-slice storage without losing earlier slices).
-- Tests untouched: `git diff bf02ba7..HEAD --stat` lists no change to `FrameAssemblerTests.swift`, `WireTests` only gained `testVideoPayloadSizeIs1380`, and `test_wire_golden.py` only gained the payload-size tests plus a fake socket that now implements `sendmsg` instead of `sendto` (a forced change, since the code under test now calls `sendmsg`; no golden byte or assertion was edited). All pass.
-- `Wire.videoPayloadSize` is 1380 and the Python test ties it to `VIDEO_PAYLOAD` by reading `Protocol.swift`.
+## Requirements Coverage
 
-### Required Artifacts and Key Links
+All five IDs appear in plan frontmatter and in REQUIREMENTS.md; none orphaned.
 
-| Artifact / link | Status | Details |
+| Requirement | Status | Evidence |
 |---|---|---|
-| `server/capture-streamd.py`: `MIN_PACE_GAP`, `PACE_SPIN`, `pace_plan`, `FrameSlot`, `_send_datagrams`, `_wait_until`, `_pace_loop`, reader branch, `validate_config`, stop line | VERIFIED, wired | Reader puts a stamped tuple into the slot when `self.pace`, else `_send_frame`; the pacer thread is started only when pace is on; stop closes the slot before ffmpeg |
-| `server/tests/test_pacer.py`, `test_pacer_child.py`, `pace_evidence.py` | VERIFIED | Run in the suite (191 tests) and `pace_evidence.py` run once (below) |
-| `tools/probe.py` spread line | VERIFIED | Prints `video packet spread` |
-| `FrameAssembler.swift` packed buffer, `have[]`, fallback | VERIFIED | `partials[id, default:]` mutates in place; Phase 3 rules intact (suite passes) |
-| `StreamStats` incomplete counters, `lossText`, `logLine`; `VideoPipeline.handle` to `addIncompleteFrames`; `Views` overlay; `StreamClient` log print | VERIFIED, wired | `handle` calls `stats.addIncompleteFrames(done.incomplete)`; scratch test shows the strings |
-| `client/scripts/delay-compare.sh` hooks, README, `config.example.toml`, `CLAUDE.md`, `04-UAT.md` | VERIFIED | UAT has exact commands, what to record and the decision rule |
+| WIFI-01 spread packets, late frame never queued | SATISFIED on loopback; real-link benefit is the human item | Criterion 1, slot stress, pacer failure |
+| WIFI-02 `pace` key turns pacing off | SATISFIED (see W1 for a config-placement trap) | Criterion 2 |
+| WIFI-03 send without copying header and payload | SATISFIED | `sendmsg` with `memoryview`; recording-socket tests |
+| WIFI-04 client assembles each frame in one buffer | SATISFIED | 116 Swift tests including the packed and fallback tests, TSan clean |
+| WIFI-05 incomplete count in overlay and `--log-stats` | SATISFIED on the strings; visual fit is owner check UAT item 3 | Stats and pipeline tests pass |
 
-Data flow: incomplete count flows from `FrameAssembler.Completed.incomplete` to `StreamStats` to both outputs (FLOWING; the scratch test feeds real packets, no hard-coded values).
+## Anti-Patterns
 
-### Test and script runs
-
-| Check | Command (limit) | Result |
-|---|---|---|
-| Python suite | `python3 -X dev -W error -m unittest discover -s server/tests -t server` (alarm 300) | Ran 191 tests, OK, 0 skipped, exit 0 |
-| Swift release build | `swift build -c release` | Build complete, exit 0 |
-| Swift tests | `swift test` | 116 tests, 1 skipped (the opt-in `FRAME_BENCH` benchmark), 0 failures, 0 ThreadSanitizer warnings |
-| Swift tests, thread sanitizer | `swift test --sanitize=thread` | 116 tests, 1 skipped, 0 failures, `WARNING: ThreadSanitizer` count 0 |
-| Smoke, default config | `tools/smoke.sh` | exit 0; 303 complete, 15 incomplete (probe counting, see note), spread 4.3 ms, delay 4.6 ms |
-| Smoke, pacing off | `SMOKE_TOML_EXTRA='pace = false' tools/smoke.sh` | exit 0; 321 complete, 0 incomplete, spread 0.5 ms, delay 0.7 ms |
-| `server/tests/pace_evidence.py` | alarm 300 | exit 0, table below |
-| `client/scripts/e2e-reconnect.sh` | ports 47101 and 47102 free (`lsof` empty), alarm 590 | exit 0; PASS steps 1, 2, 2b, 3, 4 |
-| CI | `gh pr checks 1` | server (3.11), server (3.13) and client all pass, run 46279415537, head commit dec9e5a1e50cc1b4ce7e5889bc6cf14c02d2510c (equals local HEAD) |
-
-`pace_evidence.py` output (planned spread 4.17 ms, start-up allowance 25 frames):
-
-```
-mode     pacing complete incompl   fps   Mbps dg/frame  spread    p90  delay  sent pacer-dropped server CPU %
-720p60   on          725      14  60.4   26.2     38.7   4.30m  4.40m   4.5m   725            14         39.4
-720p60   off         740       0  61.7   26.7     38.6   0.50m  0.60m   0.6m   741             -         43.7
-1080p60  on          721      18  60.1   44.0     65.4   4.40m  4.40m   4.5m   721            18         62.2
-1080p60  off         739       0  61.6   45.1     65.4   0.50m  0.70m   0.6m   740             -         64.0
-pacer CPU estimate at 720p60: -4.4 percent of one core (on minus off; noise of a few percent)
-pacer CPU estimate at 1080p60: -1.8 percent of one core
-```
-
-### Requirements Coverage
-
-All five IDs appear in plan frontmatter (04-01: WIFI-01, 02, 03; 04-02: WIFI-04, 05; 04-03: all five) and in REQUIREMENTS.md; none orphaned.
-
-| Requirement | Plans | Status | Evidence |
-|---|---|---|---|
-| WIFI-01 spread packets, late frame never queued | 04-01, 04-03 | SATISFIED on loopback; real-link benefit is the human item | Criterion 1 |
-| WIFI-02 `pace` key turns pacing off | 04-01, 04-03 | SATISFIED | Criterion 2 |
-| WIFI-03 send without copying header and payload | 04-01, 04-03 | SATISFIED | `sendmsg` with `memoryview` |
-| WIFI-04 client assembles each frame in one buffer | 04-02, 04-03 | SATISFIED | Scratch packed and fallback tests; CPU saving, not delay |
-| WIFI-05 incomplete count in overlay and `--log-stats` | 04-02, 04-03 | SATISFIED on the strings; visual fit of the overlay line is an owner check (UAT item 3) | Criterion 3 |
-
-REQUIREMENTS.md still shows these as Pending with unchecked boxes; the orchestrator updates tracking.
-
-### Anti-Patterns
-
-A grep of the lines added since bf02ba7 in `server/`, `tools/`, `client/Sources` and `client/scripts` finds no TBD, FIXME or XXX marker; no stubs in the pacer, slot, assembler or stats paths. `.planning/phases/04-wi-fi-stream-quality/04-REVIEW.md` is untracked and belongs to the concurrent code reviewer; it was not read or touched.
-
-### Findings and notes (non-blocking)
-
-1. **Two meanings of "incomplete".** `tools/probe.py` prints `N incomplete`, which is the count of frame IDs missing between the first and last complete frame (`seen - complete`, line 115). The client's overlay and `--log-stats` `incomplete` means frames where some packets arrived but not all. The probe's figure matches the client's `dropped`, not its `incomplete`. This is why loopback smoke runs show 14 to 21 "incomplete" with pacing on although no frame was partly received: they are the pacer's start-up drops (my receiver saw zero partial frames and 14 missing IDs in the first second). The UAT decision rule says "does not lower the incomplete count" and reads the probe's `video:` line, so the owner should compare that figure on and off knowing it counts any frame number that never completed. Worth a one-line note in 04-UAT.md or a probe label change; not a gap against the success criteria.
-2. The accepted rulings (1 ms minimum group gap, `PACE_SPIN = 0.00005`, start-up burst dropped, reported delay including pacing time of about 4 ms on loopback) behave as stated. Pacing costs about 4 ms on loopback by design and is on by default; the owner's measurement decides whether that trade is worth it.
-3. Pacer CPU: the estimate is within noise (-4.4 and -1.8 percent of one core, negative values are noise).
-4. Only Python 3.12 ran locally; CI ran 3.11 and 3.13 green on the head commit.
+No `TBD`, `FIXME` or `XXX` in files changed since bf02ba7 under `server/`, `tools/`, `client/Sources` and `client/scripts`. No stub in the pacer, slot, assembler or stats paths.
 
 ## Human Verification Required
 
 ### 1. Real Wi-Fi measurement (the single blocking item)
 
-**Test:** 04-UAT.md item 1: on the Linux box leave `pace = true`, restart the service, run `python3 tools/probe.py <server> --mode 1080p60 --seconds 60` from the Mac and save the output; set `pace = false`, restart, repeat; do both pairs. Record the `video:` line, the delay median, the `video packet spread` line, the stop line `stopped after N frames, M dropped by the pacer`, and the busiest non-ffmpeg thread's CPU.
-**Expected:** Decision rule: pacing adds more than 3 ms and does not lower the incomplete count, set `pace = false` and reconsider the default; it lowers incomplete and adds 3 ms or less, leave it on.
+**Test:** 04-UAT.md item 1, after the fixes to W1 and W2: with the Mac app closed, on the Linux box leave `pace = true`, restart the service, run `python3 tools/probe.py <server> --mode 1080p60 --seconds 60` from the Mac and save the output; set `pace = false` above the first `[modes.*]` heading, restart, repeat; do both pairs. Record the `video:` line, the delay median, the `video packet spread` line, the stop line `stopped after N frames, M dropped by the pacer`, and the pacer thread's CPU.
+**Expected:** with pacing on, incomplete plus missing minus M is lower than with it off, at a delay cost the owner accepts.
 **Why human:** needs the capture card and a real Wi-Fi link.
+
+## Owner follow-ups (not verification items)
+
+- 04-UAT items 2 (the card's real frame size) and 3 (overlay loss line fits the window) as listed there.
+- Push the two local commits (4cec9ab and d7fe532, no source change) and let CI run again if wanted.
+- Decide whether to fix W1 to W7 in README and 04-UAT before running the Wi-Fi measurement; none needs a code change.
 
 ## Gaps Summary
 
-No gaps against the four roadmap success criteria. Owner follow-ups are in 04-UAT.md: item 2 (the card's real frame size), item 3 (overlay loss line fits the window, a visual check), item 5 (CI is already green on the head commit, so this is done), and the note above about the probe's `incomplete` wording.
+No gap against the four roadmap success criteria, and no regression from the fix round. Status is `human_needed` because of the Wi-Fi measurement. Documentation warnings W1 and W2 are the ones that could make the owner's measurement mislead or leave them without a decision.
 
 ---
 
-_Verified: 2026-11-29_
+_Verified: 2026-11-29T16:05:21Z_
 _Verifier: Claude (gsd-verifier)_

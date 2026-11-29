@@ -294,6 +294,26 @@ final class ConnectionMachineTests: XCTestCase {
         XCTAssertTrue(fx.contains(.allowDisplaySleep))
     }
 
+    func testUserDisconnectWhileConnectingReturnsToIdleAndReleasesEverything() {
+        let release: [M.Effect] = [.allowDisplaySleep, .releaseReceivers, .stopTimer, .cancelRetry,
+                                   .stopAudio, .setWarning(nil), .closeConnection(sayBye: true)]
+        // Before the TCP connection is up, and while waiting for the ok after the hello.
+        for tcpUp in [false, true] {
+            var m = M()
+            _ = m.handle(.userConnect, now: 0)
+            if tcpUp { _ = m.handle(.tcpReady(token: m.token), now: 1) }
+            let pending = m.token
+            let fx = m.handle(.userDisconnect, now: 2)
+            XCTAssertEqual(m.state, .idle)
+            for effect in release { XCTAssertTrue(fx.contains(effect), "tcpUp \(tcpUp): missing \(effect)") }
+            XCTAssertFalse(hasRetry(fx))
+            // Nothing from the cancelled attempt can revive it, and its deadlines are gone.
+            XCTAssertEqual(m.handle(.ok(token: pending), now: 3), [])
+            XCTAssertEqual(m.handle(.tcpClosed(token: pending), now: 3), [])
+            XCTAssertEqual(m.state, .idle)
+        }
+    }
+
     // MARK: - Suspension (WR-02)
 
     /// Streaming with a pong and a tick every second up to `until`.

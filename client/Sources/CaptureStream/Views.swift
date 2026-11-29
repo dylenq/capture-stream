@@ -86,9 +86,16 @@ struct ContentView: View {
                 }
             }
             .frame(width: 360)
-            Button(client.state == .connecting ? "Connecting…" : "Connect", action: connect)
-                .keyboardShortcut(.defaultAction)
-                .disabled(host.isEmpty || client.state == .connecting)
+            HStack {
+                Button(client.state == .connecting ? "Connecting…" : "Connect", action: connect)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(host.isEmpty || client.state == .connecting)
+                if client.state == .connecting {
+                    Button("Cancel") { client.disconnect() }
+                        .keyboardShortcut(.cancelAction)
+                        .accessibilityLabel("Cancel connecting")
+                }
+            }
             if case .failed(let message) = client.state {
                 Text(message).foregroundStyle(.red).multilineTextAlignment(.center).frame(maxWidth: 360)
             }

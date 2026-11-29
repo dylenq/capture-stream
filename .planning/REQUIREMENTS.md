@@ -40,11 +40,11 @@ Requirements for this milestone. Each maps to one roadmap phase.
 
 ### Tests and CI
 
-- [ ] **TEST-01**: `python3 -m unittest discover server/tests` covers the JPEG splitter, `custom_mode`, port validation and config loading
+- [x] **TEST-01**: `python3 -m unittest discover server/tests` covers the JPEG splitter, `custom_mode`, port validation and config loading
 - [ ] **TEST-02**: Python tests drive the control protocol over a loopback socket with a fake streamer: unknown mode, bad input, ping timeout, takeover, simultaneous `hello`, failed start
-- [ ] **TEST-03**: `swift test` covers packet parsing, frame reassembly, stats arithmetic and host/port parsing
-- [ ] **TEST-04**: A test fails when the server's packet header layout and the client's parser disagree
-- [ ] **TEST-05**: Every push and pull request runs the Python tests, a demo-source streaming smoke test, and the Swift build and tests in GitHub Actions
+- [x] **TEST-03**: `swift test` covers packet parsing, frame reassembly, stats arithmetic and host/port parsing
+- [x] **TEST-04**: A test fails when the server's packet header layout and the client's parser disagree
+- [x] **TEST-05**: Every push and pull request runs the Python tests, a demo-source streaming smoke test, and the Swift build and tests in GitHub Actions
 
 ## v2 Requirements
 
@@ -105,11 +105,11 @@ Which phases cover which requirements. Filled in during roadmap creation (2026-1
 | WIFI-03 | Phase 4 | Pending |
 | WIFI-04 | Phase 4 | Pending |
 | WIFI-05 | Phase 4 | Pending |
-| TEST-01 | Phase 1 | Pending |
+| TEST-01 | Phase 1 | Complete |
 | TEST-02 | Phase 2 | Pending |
-| TEST-03 | Phase 1 | Pending |
-| TEST-04 | Phase 1 | Pending |
-| TEST-05 | Phase 1 | Pending |
+| TEST-03 | Phase 1 | Complete |
+| TEST-04 | Phase 1 | Complete |
+| TEST-05 | Phase 1 | Complete |
 
 **Coverage:**
 - v1 requirements: 27 total

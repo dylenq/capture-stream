@@ -6,7 +6,7 @@
     {
       "number": "1",
       "name": "Test and CI foundations",
-      "status": "pending"
+      "status": "complete"
     },
     {
       "number": "2",
@@ -26,8 +26,8 @@
   ],
   "next": {
     "command": "/gsd:progress --next",
-    "label": "Advance to the next step",
-    "reason": "Phase 1 of 4 · 0% · executing"
+    "label": "Advance to the next step (plan phase 02)",
+    "reason": "Phase 02 of 4 — needs a plan"
   },
-  "updated_at": "2026-11-29T11:51:20.943Z"
+  "updated_at": "2026-11-29T12:02:33.417Z"
 }

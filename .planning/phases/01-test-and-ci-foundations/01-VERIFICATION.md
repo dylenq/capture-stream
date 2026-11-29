@@ -1,7 +1,7 @@
 ---
 phase: 01-test-and-ci-foundations
 verified: 2026-11-29T17:30:00Z
-status: human_needed
+status: passed
 score: 4/4 must-haves verified
 behavior_unverified: 0
 human_verification:
@@ -74,3 +74,7 @@ No gaps. The only open item is the GitHub run.
 
 _Verified: 2026-11-29_
 _Verifier: Claude (gsd-verifier)_
+
+## Human Verification Result
+
+Completed 2026-11-29 after the owner approved pushing the branch. Pull request #1, workflow run 46260011962: `server (3.11)` passed in 33 s, `server (3.13)` passed in 28 s, `client` on `macos-15` with the default Xcode passed in 1 m 4 s. Recorded in `01-UAT.md`.

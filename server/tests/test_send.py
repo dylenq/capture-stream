@@ -85,5 +85,37 @@ class BoundedSendTest(ControlTest):
         self.assertTrue(writer.transport.aborted)
 
 
+class SerialisedSendTest(ControlTest):
+    async def test_concurrent_sends_to_one_writer_never_overlap_in_drain(self):
+        gate = asyncio.Event()
+        writer = FakeWriter(gate=gate)
+        first = asyncio.ensure_future(srv.send(writer, {"n": 1}))
+        await self.eventually(lambda: writer.active == 1, "first drain")
+        second = asyncio.ensure_future(srv.send(writer, {"n": 2}))
+        await asyncio.sleep(0.05)
+        self.assertEqual(writer.active, 1)  # the second send waits its turn
+        gate.set()
+        await asyncio.wait_for(asyncio.gather(first, second), 2)
+        self.assertEqual(writer.max_active, 1)
+        self.assertEqual(writer.messages(), [{"n": 1}, {"n": 2}])
+
+    async def test_the_queued_ok_drain_is_serialised_with_other_sends(self):
+        gate = asyncio.Event()
+        writer = FakeWriter(gate=gate)
+        reader = feed(b'{"type": "hello"}\n')
+        handler = asyncio.ensure_future(self.server.handle(reader, writer))
+        await self.eventually(lambda: writer.active == 1, "the handler's drain of the ok")
+        quiet = asyncio.ensure_future(srv.send_quietly(writer, {"type": "error", "message": "x"}))
+        await asyncio.sleep(0.05)
+        self.assertEqual(writer.active, 1)
+        gate.set()
+        await asyncio.wait_for(quiet, 2)
+        self.assertEqual(writer.max_active, 1)
+        self.assertEqual([m["type"] for m in writer.messages()], ["ok", "error"])
+        reader.feed_eof()
+        await asyncio.wait_for(handler, 2)
+        self.assertIsNone(self.server.session)
+
+
 if __name__ == "__main__":
     unittest.main()

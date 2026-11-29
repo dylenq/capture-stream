@@ -26,6 +26,7 @@ import subprocess
 import threading
 import time
 import tomllib
+import weakref
 from pathlib import Path
 
 PROTOCOL_VERSION = 1
@@ -689,14 +690,23 @@ def restart_delay(history, now):
     return RESTART_DELAYS[recent] if recent < len(RESTART_DELAYS) else None
 
 
+_send_locks = weakref.WeakKeyDictionary()  # one lock per client connection, gone with its writer
+
+
 async def send(writer, obj=None):
     """The one way control bytes leave the server: queue obj (if any), then wait for the client to take
     the data, for at most SEND_TIMEOUT. A client that does not is dead to us: its transport is aborted
-    so buffered data cannot hold its close back, and TimeoutError reaches the caller."""
+    so buffered data cannot hold its close back, and TimeoutError reaches the caller. Sends to one
+    writer take turns: two tasks inside drain() on one transport raise AssertionError on Python 3.11."""
+    lock = _send_locks.get(writer)
+    if lock is None:
+        lock = _send_locks[writer] = asyncio.Lock()
+
     async def write_and_drain():
-        if obj is not None:
-            writer.write(json.dumps(obj).encode() + b"\n")
-        await writer.drain()
+        async with lock:  # waiting for a turn counts against the same bound
+            if obj is not None:
+                writer.write(json.dumps(obj).encode() + b"\n")
+            await writer.drain()
 
     try:
         await asyncio.wait_for(write_and_drain(), SEND_TIMEOUT)

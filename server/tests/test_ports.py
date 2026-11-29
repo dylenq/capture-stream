@@ -27,12 +27,19 @@ class PortsTest(StrictTestCase):
                     srv.validate_config(config)
 
     def test_streamer_accepts_invalid_client_ports(self):
-        # Pinned: SRV-03 will validate hello ports; update this test then.
+        # Streamer itself still accepts these; hello validation lives in parse_hello.
         streamer = srv.Streamer(srv.DEFAULT_CONFIG, srv.DEFAULT_CONFIG["modes"]["720p60"],
                                 "127.0.0.1", 99999, -5)
         self.addCleanup(streamer.sock.close)
         self.assertEqual(streamer.video_addr, ("127.0.0.1", 99999))
         self.assertEqual(streamer.audio_addr, ("127.0.0.1", -5))
+
+    def test_parse_hello_rejects_bad_client_ports(self):
+        for key, value in (("video_port", 99999), ("audio_port", -5)):
+            with self.subTest(key=key):
+                request, error = srv.parse_hello({key: value}, srv.DEFAULT_CONFIG)
+                self.assertIsNone(request)
+                self.assertIn(key, error)
 
     def test_wire_constants(self):
         self.assertEqual(srv.PROTOCOL_VERSION, 1)

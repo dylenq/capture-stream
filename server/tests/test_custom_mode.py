@@ -24,8 +24,10 @@ class CustomModeTest(StrictTestCase):
             with self.subTest(args=args):
                 self.assertIsNone(srv.custom_mode(req(*args)))
 
-    def test_strings_and_floats_coerced(self):
-        self.assertEqual(srv.custom_mode(req("1280", 720.9, "60")), req(1280, 720, 60))
+    def test_strings_floats_and_bools_rejected(self):
+        for args in [("1280", 720, 60), (1280, 720.9, 60), (1280.0, 720, 60), (True, 720, 60), (1280, 720, "60")]:
+            with self.subTest(args=args):
+                self.assertIsNone(srv.custom_mode(req(*args)))
 
     def test_missing_or_bad_fields_rejected(self):
         self.assertIsNone(srv.custom_mode({"width": 1280, "height": 720}))
@@ -40,8 +42,5 @@ class CustomModeTest(StrictTestCase):
     def test_nan_rejected(self):
         self.assertIsNone(srv.custom_mode(req(float("nan"), 720, 60)))
 
-    def test_infinity_raises_today(self):
-        # Pinned bug: SRV-03 (a malformed hello must not raise in the handler) will change
-        # this to return None; update this test then.
-        with self.assertRaises(OverflowError):
-            srv.custom_mode(req(float("inf"), 720, 60))
+    def test_infinity_rejected(self):
+        self.assertIsNone(srv.custom_mode(req(float("inf"), 720, 60)))

@@ -335,22 +335,15 @@ class Server:
 
     async def start_session(self, writer, peer_ip, msg):
         modes = self.config["modes"]
-        mode_name = msg.get("mode") or self.config["default_mode"]
-        if mode_name == "custom":
-            mode = custom_mode(msg)
-            if mode is None:
-                await send(writer, {"type": "error", "modes": list(modes), "message":
-                                    "custom mode needs width/height 160-4096 and fps 1-240"})
-                return
-        elif mode_name in modes:
-            mode = modes[mode_name]
-        else:
-            await send(writer, {"type": "error", "message": f"unknown mode {mode_name}", "modes": list(modes)})
+        request, error = parse_hello(msg, self.config)
+        if request is None:
+            await send(writer, {"type": "error", "message": error, "modes": list(modes)})
             return
+        mode, mode_name = request["mode"], request["mode_name"]
         await self.stop_session(replaced_by=writer)
         await self.run_hook("pre_start")
         streamer = Streamer(self.config, mode, peer_ip,
-                            int(msg.get("video_port", 47101)), int(msg.get("audio_port", 47102)))
+                            request["video_port"], request["audio_port"])
         await asyncio.to_thread(streamer.start)
         async with self.lock:
             self.session = (writer, streamer)
@@ -372,14 +365,48 @@ class Server:
 
 def custom_mode(msg):
     """A mode the client asked for by size and rate. The card must support MJPEG at it."""
-    try:
-        width, height, fps = int(msg["width"]), int(msg["height"]), int(msg["fps"])
-    except (KeyError, TypeError, ValueError):
+    if type(msg) is not dict:
+        return None
+    width, height, fps = msg.get("width"), msg.get("height"), msg.get("fps")
+    if not (is_int(width) and is_int(height) and is_int(fps)):
         return None
     if not (MIN_SIZE <= width <= MAX_SIZE and MIN_SIZE <= height <= MAX_SIZE and MIN_FPS <= fps <= MAX_FPS):
         return None
     # MJPEG needs even dimensions for 4:2:0.
     return {"width": width & ~1, "height": height & ~1, "fps": fps}
+
+
+def parse_hello(msg, config):
+    """Turn a client hello into (request, None) or (None, error message). Never raises."""
+    if type(msg) is not dict:
+        return None, "hello must be a JSON object"
+    name = msg.get("mode")
+    if name is None or name == "":
+        name = config["default_mode"]
+    if type(name) is not str:
+        return None, "mode must be a string"
+    ports = {}
+    for key, default in (("video_port", 47101), ("audio_port", 47102)):
+        value = msg.get(key, default)
+        if not valid_port(value):
+            return None, f"{key} must be a whole number from 1 to 65535"
+        ports[key] = value
+    if name == "custom":
+        mode = custom_mode(msg)
+        if mode is None:
+            return None, (f"custom mode needs width/height {MIN_SIZE}-{MAX_SIZE} "
+                          f"and fps {MIN_FPS}-{MAX_FPS}")
+    elif name in config["modes"]:
+        mode = config["modes"][name]
+    else:
+        return None, f"unknown mode {name}"
+    return {"mode": mode, "mode_name": name, **ports}, None
+
+
+def restart_delay(history, now):
+    """Seconds to wait before restarting ffmpeg, or None to give up. history holds restart times."""
+    recent = sum(1 for t in history if now - t < RESTART_WINDOW)
+    return RESTART_DELAYS[recent] if recent < len(RESTART_DELAYS) else None
 
 
 async def send(writer, obj):

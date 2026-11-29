@@ -470,8 +470,24 @@ class Streamer:
                             break
                 if sent:
                     self._frame_sent()
-        except Exception as e:
-            log.warning("video pacer failed: %s", e)
+        except Exception:
+            log.exception("video pacer failed")
+            self._end_after_pacer_failure()
+
+    def _end_after_pacer_failure(self):
+        """The pacer is gone, so no video can leave while ffmpeg runs on. Kill ffmpeg's process group so the
+        supervisor sees an exit and restarts the stream. This thread must not join itself or wait on a lock
+        _release holds, so it only signals; _release reaps. A stop already in progress is ending ffmpeg."""
+        if self.stopping.is_set():
+            return
+        self.slot.close()  # the reader's puts are ignored from here, and nothing waits on the dead pacer
+        p = self.proc
+        if p is None or p.poll() is not None:  # already reaped: its pid may belong to someone else by now
+            return
+        try:
+            os.killpg(p.pid, signal.SIGKILL)  # ffmpeg is its own group leader (start_new_session)
+        except (ProcessLookupError, PermissionError):
+            pass
 
     def _video_loop(self, stream):
         # ffmpeg writes the card's JPEGs back to back. A frame ends at its EOI marker, which

@@ -208,6 +208,193 @@ class SendErrorTest(PacerChildCase):
         assert_no_child(self)
 
 
+class PacerFailureTest(PacerChildCase):
+    """An exception that ends the pacer must not leave ffmpeg running with no one to send its frames."""
+
+    def bare(self):
+        """A streamer that is never started, with only its socket to close."""
+        s = self.make()
+        self.addCleanup(s.sock.close)
+        return s
+
+    def raising_clock(self, s):
+        def clock():
+            raise RuntimeError("pacer bug on purpose")
+
+        s.clock = clock
+
+    def test_a_pacer_exception_ends_ffmpeg_logs_once_and_leaves_no_thread_running(self):
+        use_stand_in(self, self.script, "run")
+        before = fd_listing()
+        threads_before = set(threading.enumerate())
+        s = self.make()
+        self.raising_clock(s)
+        with self.assertLogs(srv.log, "WARNING") as logs:
+            s.start()
+            try:
+                self.poll(lambda: s.proc.poll() is not None, "ffmpeg to be ended by the failed pacer")
+                self.poll(lambda: not any(t.is_alive() for t in s.threads), "every streamer thread to end")
+            finally:
+                s.stop()
+        failures = [r for r in logs.records if "video pacer failed" in r.getMessage()]
+        self.assertEqual(len(failures), 1)
+        self.assertIsNotNone(failures[0].exc_info)  # with its traceback
+        self.assertEqual(failures[0].exc_info[0], RuntimeError)
+        self.assertLess(s.proc.returncode, 0)  # killed by a signal, not a normal exit
+        self.assertEqual(s.sock.fileno(), -1)
+        self.assertEqual(fd_listing(), before)
+        self.assertEqual(set(threading.enumerate()), threads_before)
+        assert_no_child(self)
+
+    def test_a_pacer_exception_during_a_stop_does_not_kill_anything(self):
+        s = self.bare()
+        s.proc = mock.Mock()
+        s.proc.poll.return_value = None
+
+        def clock():
+            s.stopping.set()  # the stop began first: _release is already ending ffmpeg
+            raise RuntimeError("late")
+
+        s.clock = clock
+        s.slot.put((1, 7, srv.SOI + b"\x01" * 100 + srv.EOI))
+        with mock.patch.object(os, "killpg") as killpg, self.assertLogs(srv.log, "ERROR"):
+            s._pace_loop()
+        killpg.assert_not_called()
+
+    def test_a_pacer_exception_after_ffmpeg_was_reaped_signals_no_one(self):
+        s = self.bare()
+        s.proc = mock.Mock()
+        s.proc.poll.return_value = 0  # reaped: the pid could be anyone's now
+        self.raising_clock(s)
+        s.slot.put((1, 7, srv.SOI + b"\x01" * 100 + srv.EOI))
+        with mock.patch.object(os, "killpg") as killpg, self.assertLogs(srv.log, "ERROR"):
+            s._pace_loop()
+        killpg.assert_not_called()
+
+    def test_a_process_group_that_is_already_gone_is_tolerated(self):
+        s = self.bare()
+        s.proc = mock.Mock(pid=2 ** 22)
+        s.proc.poll.return_value = None
+        self.raising_clock(s)
+        s.slot.put((1, 7, srv.SOI + b"\x01" * 100 + srv.EOI))
+        with mock.patch.object(os, "killpg", side_effect=ProcessLookupError) as killpg, \
+                self.assertLogs(srv.log, "ERROR"):
+            s._pace_loop()
+        killpg.assert_called_once_with(2 ** 22, srv.signal.SIGKILL)
+        self.assertTrue(s.slot._closed)
+
+    def test_a_single_failed_send_is_still_only_a_dropped_datagram(self):
+        # The contrast case: sendmsg errors keep the pacer and ffmpeg alive (SendErrorTest covers it with
+        # a real child; here the process is a mock that must never be signalled).
+        s = self.bare()
+        s.proc = mock.Mock()
+        s.proc.poll.return_value = None
+
+        class Failing:
+            def sendmsg(self, *args):
+                raise OSError("down")
+
+        s.sock = Failing()
+        s.slot.put((1, 7, srv.SOI + b"\x01" * 100 + srv.EOI))
+        threading.Timer(0.1, s.slot.close).start()
+        with mock.patch.object(os, "killpg") as killpg, self.assertLogs(srv.log, "WARNING") as logs:
+            s._pace_loop()
+        killpg.assert_not_called()
+        self.assertEqual(sum("video send failed" in m for m in logs.output), 1)
+
+
+class PacerFailureSupervisedTest(AsyncStrictTestCase):
+    """The session supervisor treats a dead pacer like any other ffmpeg exit."""
+
+    async def run_session(self, bad_streamers):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        script = Path(tmp.name) / "fake-ffmpeg"
+        script.write_text(STAND_IN)
+        script.chmod(script.stat().st_mode | stat.S_IXUSR)
+        for p in (mock.patch.object(srv, "FFMPEG", str(script)),
+                  mock.patch.dict(os.environ, {"FAKE_MODE": "run"}),
+                  mock.patch.object(srv, "RESTART_DELAYS", (0.0, 0.0, 0.0))):
+            p.start()
+            self.addCleanup(p.stop)
+        rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.addCleanup(rx.close)
+        rx.bind(("127.0.0.1", 0))
+        port = rx.getsockname()[1]
+        made = []
+
+        def factory(config, mode, ip, video_port, audio_port, shared):
+            s = srv.Streamer(config, mode, ip, video_port, audio_port, shared)
+            if bad_streamers(len(made)):
+                def clock():
+                    raise RuntimeError("pacer bug on purpose")
+
+                s.clock = clock
+            made.append(s)
+            return s
+
+        server = srv.Server(dict(srv.DEFAULT_CONFIG, source="demo"))
+        server.streamer_factory = factory
+
+        async def hook(name):
+            pass
+
+        server.run_hook = hook
+        before = fd_listing()
+        tcp = await asyncio.start_server(server.handle, "127.0.0.1", 0)
+        client = Client(*await asyncio.open_connection("127.0.0.1", tcp.sockets[0].getsockname()[1]))
+        return server, tcp, client, made, port, before
+
+    async def test_one_pacer_failure_restarts_the_stream_with_a_new_working_pacer(self):
+        server, tcp, client, made, port, before = await self.run_session(lambda n: n == 0)
+        try:
+            await client.send({"type": "hello", "video_port": port, "audio_port": port})
+            ok = await client.recv(10)
+            notice = await client.recv(10)
+            for _ in range(1000):
+                if len(made) >= 2 and made[1].frames_sent >= 2:
+                    break
+                await asyncio.sleep(0.01)
+            self.assertEqual(ok["type"], "ok")
+            self.assertEqual((notice["type"], notice.get("fatal")), ("error", None))
+            self.assertTrue(notice["message"].startswith("capture restarted"))
+            self.assertEqual(len(made), 2)
+            self.assertLess(made[0].proc.returncode, 0)  # the first ffmpeg was ended, not left running
+            self.assertGreaterEqual(made[1].frames_sent, 2)  # the new streamer's own pacer sends video
+            self.assertIsNot(made[0].slot, made[1].slot)
+        finally:
+            await client.close()
+            await server.shutdown()
+            tcp.close()
+            await tcp.wait_closed()
+        self.assertIsNone(server.session)
+        for s in made:
+            self.assertFalse(any(t.is_alive() for t in s.threads))
+        self.assertEqual(await fd_settled(before), "")
+        with self.assertRaises(ChildProcessError):
+            os.waitpid(-1, os.WNOHANG)
+
+    async def test_a_pacer_that_always_fails_ends_in_the_fatal_give_up(self):
+        server, tcp, client, made, port, before = await self.run_session(lambda n: True)
+        try:
+            await client.send({"type": "hello", "video_port": port, "audio_port": port})
+            replies = [await client.recv(10) for _ in range(5)]
+        finally:
+            await client.close()
+            await server.shutdown()
+            tcp.close()
+            await tcp.wait_closed()
+        self.assertEqual([r["type"] for r in replies], ["ok", "error", "error", "error", "error"])
+        self.assertEqual([r.get("fatal") for r in replies[1:]], [None, None, None, True])
+        self.assertEqual(len(made), 4)  # the start and three restarts, as for any other ffmpeg exit
+        self.assertIsNone(server.session)
+        for s in made:
+            self.assertFalse(any(t.is_alive() for t in s.threads))
+        self.assertEqual(await fd_settled(before), "")
+        with self.assertRaises(ChildProcessError):
+            os.waitpid(-1, os.WNOHANG)
+
+
 class RestartMidFrameTest(AsyncStrictTestCase):
     async def test_a_reader_cut_mid_frame_and_three_restarts_leave_nothing(self):
         script = write_stand_in(self)

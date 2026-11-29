@@ -9,14 +9,14 @@ Requirements for this milestone. Each maps to one roadmap phase.
 
 ### Server sessions
 
-- [ ] **SRV-01**: Two clients sending `hello` at the same moment leave exactly one ffmpeg process and one streamer running
-- [ ] **SRV-02**: When ffmpeg cannot be started, the client receives an `error` message with the reason, `post_stop` runs, and no file descriptor or socket is leaked
-- [ ] **SRV-03**: A `hello` that is not a JSON object, or that has a missing, non-numeric or out-of-range port, gets an `error` reply and never raises in the handler or a sender thread
-- [ ] **SRV-04**: When ffmpeg exits mid-session the server restarts it up to 3 times and the client's picture resumes without reconnecting (frame and audio counters carry on across the restart; hooks do not rerun)
-- [ ] **SRV-05**: When ffmpeg cannot be restarted, the client's error message includes ffmpeg's last stderr line
-- [ ] **SRV-06**: A stream with no JPEG frame boundary cannot grow the splitter buffer past 16 MB
-- [ ] **SRV-07**: A hook that times out is killed with its child processes and reaped
-- [ ] **SRV-08**: A config that defines extra modes keeps the built-in modes, and a `default_mode` that is not defined stops the server at startup with a clear message
+- [x] **SRV-01**: Two clients sending `hello` at the same moment leave exactly one ffmpeg process and one streamer running
+- [x] **SRV-02**: When ffmpeg cannot be started, the client receives an `error` message with the reason, `post_stop` runs, and no file descriptor or socket is leaked
+- [x] **SRV-03**: A `hello` that is not a JSON object, or that has a missing, non-numeric or out-of-range port, gets an `error` reply and never raises in the handler or a sender thread
+- [x] **SRV-04**: When ffmpeg exits mid-session the server restarts it up to 3 times and the client's picture resumes without reconnecting (frame and audio counters carry on across the restart; hooks do not rerun)
+- [x] **SRV-05**: When ffmpeg cannot be restarted, the client's error message includes ffmpeg's last stderr line
+- [x] **SRV-06**: A stream with no JPEG frame boundary cannot grow the splitter buffer past 16 MB
+- [x] **SRV-07**: A hook that times out is killed with its child processes and reaped
+- [x] **SRV-08**: A config that defines extra modes keeps the built-in modes, and a `default_mode` that is not defined stops the server at startup with a clear message
 
 ### Client reliability
 
@@ -41,7 +41,7 @@ Requirements for this milestone. Each maps to one roadmap phase.
 ### Tests and CI
 
 - [x] **TEST-01**: `python3 -m unittest discover server/tests` covers the JPEG splitter, `custom_mode`, port validation and config loading
-- [ ] **TEST-02**: Python tests drive the control protocol over a loopback socket with a fake streamer: unknown mode, bad input, ping timeout, takeover, simultaneous `hello`, failed start
+- [x] **TEST-02**: Python tests drive the control protocol over a loopback socket with a fake streamer: unknown mode, bad input, ping timeout, takeover, simultaneous `hello`, failed start
 - [x] **TEST-03**: `swift test` covers packet parsing, frame reassembly, stats arithmetic and host/port parsing
 - [x] **TEST-04**: A test fails when the server's packet header layout and the client's parser disagree
 - [x] **TEST-05**: Every push and pull request runs the Python tests, a demo-source streaming smoke test, and the Swift build and tests in GitHub Actions
@@ -83,14 +83,14 @@ Which phases cover which requirements. Filled in during roadmap creation (2026-1
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| SRV-01 | Phase 2 | Pending |
-| SRV-02 | Phase 2 | Pending |
-| SRV-03 | Phase 2 | Pending |
-| SRV-04 | Phase 2 | Pending |
-| SRV-05 | Phase 2 | Pending |
-| SRV-06 | Phase 2 | Pending |
-| SRV-07 | Phase 2 | Pending |
-| SRV-08 | Phase 2 | Pending |
+| SRV-01 | Phase 2 | Complete |
+| SRV-02 | Phase 2 | Complete |
+| SRV-03 | Phase 2 | Complete |
+| SRV-04 | Phase 2 | Complete |
+| SRV-05 | Phase 2 | Complete |
+| SRV-06 | Phase 2 | Complete |
+| SRV-07 | Phase 2 | Complete |
+| SRV-08 | Phase 2 | Complete |
 | CLI-01 | Phase 3 | Pending |
 | CLI-02 | Phase 3 | Pending |
 | CLI-03 | Phase 3 | Pending |
@@ -106,7 +106,7 @@ Which phases cover which requirements. Filled in during roadmap creation (2026-1
 | WIFI-04 | Phase 4 | Pending |
 | WIFI-05 | Phase 4 | Pending |
 | TEST-01 | Phase 1 | Complete |
-| TEST-02 | Phase 2 | Pending |
+| TEST-02 | Phase 2 | Complete |
 | TEST-03 | Phase 1 | Complete |
 | TEST-04 | Phase 1 | Complete |
 | TEST-05 | Phase 1 | Complete |

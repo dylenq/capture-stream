@@ -11,7 +11,7 @@
     {
       "number": "2",
       "name": "Server reliability",
-      "status": "in_progress"
+      "status": "complete"
     },
     {
       "number": "3",
@@ -26,8 +26,8 @@
   ],
   "next": {
     "command": "/gsd:progress --next",
-    "label": "Advance to the next step",
-    "reason": "Phase 3 of 4 · 25% · executing"
+    "label": "Advance to the next step (plan phase 03)",
+    "reason": "Phase 03 of 4 — needs a plan"
   },
-  "updated_at": "2026-11-29T13:13:19.848Z"
+  "updated_at": "2026-11-29T13:14:19.904Z"
 }

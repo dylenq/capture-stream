@@ -59,4 +59,10 @@ final class WireTests: XCTestCase {
         let video = try fixture("video_packet").prefix(Wire.videoHeaderSize + 1)
         XCTAssertNotNil(video.withUnsafeBytes { Wire.parseVideo($0) })
     }
+
+    /// The slice size FrameAssembler packs by: the server's 1400-byte datagram cap minus the header.
+    func testVideoPayloadSizeIs1380() {
+        XCTAssertEqual(Wire.videoPayloadSize, 1380)
+        XCTAssertEqual(Wire.videoPayloadSize, 1400 - Wire.videoHeaderSize)
+    }
 }

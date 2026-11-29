@@ -9,6 +9,9 @@ enum Wire {
 
     /// "CV" ver flags frame_id:u32 index:u16 count:u16 capture_us:u64, then a JPEG slice
     static let videoHeaderSize = 20
+    /// Bytes of JPEG in every video datagram but a frame's last: the server's 1400-byte datagram cap minus
+    /// the 20-byte header (`VIDEO_PAYLOAD` in server/capture-streamd.py). `FrameAssembler` relies on it.
+    static let videoPayloadSize = 1380
     /// "CA" ver flags seq:u32 capture_us:u64, then 5 ms of s16le 48 kHz stereo PCM
     static let audioHeaderSize = 16
 

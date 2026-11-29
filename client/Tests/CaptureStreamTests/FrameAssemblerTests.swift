@@ -159,4 +159,78 @@ final class FrameAssemblerTests: XCTestCase {
         XCTAssertNil(add(&a, UInt32.max - 589, 0, 1, [1]))         // exactly 600 behind in wrapping order: late
         XCTAssertNotNil(add(&a, UInt32.max - 590, 0, 1, [1]))      // 601 behind: restart
     }
+
+    // MARK: - Forged or stray packets (CR-01)
+
+    /// Two-slice real frames `from...to`; returns how many came out and how many were lost.
+    private func runRealFrames(_ a: inout FrameAssembler, from: UInt32, to: UInt32) -> (delivered: Int, lost: Int) {
+        var delivered = 0
+        for id in from...to {
+            _ = add(&a, id, 0, 2, [1])
+            if add(&a, id, 1, 2, [2]) != nil { delivered += 1 }
+        }
+        return (delivered, Int(to - from + 1) - delivered)
+    }
+
+    func testEightFarAheadForgedPartialsDoNotStallRealFrames() {
+        var a = FrameAssembler()
+        XCTAssertNotNil(add(&a, 5, 0, 1, [1]))
+        for k in 0..<8 { XCTAssertNil(add(&a, 5 + 0x4000_0000 + UInt32(k), 0, 2, [9])) }
+        let result = runRealFrames(&a, from: 6, to: 2000)
+        XCTAssertLessThanOrEqual(result.lost, 4, "real frames delivered: \(result.delivered) of 1995")
+    }
+
+    func testEightNearForgedPartialsDoNotStallRealFrames() {
+        var a = FrameAssembler()
+        XCTAssertNotNil(add(&a, 5, 0, 1, [1]))
+        for k in 0..<8 { XCTAssertNil(add(&a, 105 + UInt32(k), 0, 2, [9])) }
+        let result = runRealFrames(&a, from: 6, to: 400)
+        XCTAssertLessThanOrEqual(result.lost, 4, "real frames delivered: \(result.delivered) of 395")
+    }
+
+    func testFarAwayPartialsAreEvictedBeforeNearOnes() {
+        var a = FrameAssembler()
+        XCTAssertNotNil(add(&a, 5, 0, 1, [1]))
+        XCTAssertNil(add(&a, 6, 0, 2, [1]))                       // real, touched first
+        XCTAssertNil(add(&a, 7, 0, 2, [1]))
+        for k in 0..<8 { XCTAssertNil(add(&a, 5 + 0x4000_0000 + UInt32(k), 0, 2, [9])) }   // forged, touched later
+        XCTAssertEqual(add(&a, 6, 1, 2, [2])?.jpeg, Data([1, 2]), "the near partial must survive the far ones")
+        XCTAssertEqual(add(&a, 7, 1, 2, [2])?.jpeg, Data([1, 2]))
+    }
+
+    func testForgedCompleteFrame600AheadBlanksForAtMostResyncFrames() {
+        var a = FrameAssembler()
+        for id in 1...100 { XCTAssertNotNil(add(&a, UInt32(id), 0, 1, [1])) }
+        let forged = add(&a, 100 + 600, 0, 1, [9])
+        XCTAssertEqual(forged?.skipped, 599)
+        var lost = 0
+        for id in 101...400 {
+            if add(&a, UInt32(id), 0, 1, [1]) == nil { lost += 1 } else { break }
+        }
+        XCTAssertLessThan(lost, FrameAssembler.lateResyncFrames)
+        XCTAssertGreaterThan(lost, 0)
+        // From then on every frame is delivered again.
+        XCTAssertNotNil(add(&a, UInt32(101 + lost + 1), 0, 1, [1]))
+    }
+
+    func testForgedCompleteFrameVeryFarAheadRecoversAtOnceAndCapsSkipped() {
+        for offset in [UInt32(0x4000_0000), 0x7FFF_FFFF] {
+            var a = FrameAssembler()
+            for id in 1...100 { XCTAssertNotNil(add(&a, UInt32(id), 0, 1, [1])) }
+            let forged = add(&a, 100 + offset, 0, 1, [9])
+            XCTAssertEqual(forged?.skipped, FrameAssembler.maxReportedSkip)
+            XCTAssertNotNil(add(&a, 101, 0, 1, [1]), "offset \(offset)")
+            XCTAssertNotNil(add(&a, 102, 0, 1, [1]))
+        }
+    }
+
+    func testLateStragglersBetweenOnTimeFramesNeverResync() {
+        var a = FrameAssembler()
+        for id in 1...200 {
+            XCTAssertNotNil(add(&a, UInt32(id), 0, 1, [1]))
+            XCTAssertNil(add(&a, UInt32(id), 0, 1, [1]))             // a duplicate of the frame just shown
+            if id > 1 { XCTAssertNil(add(&a, UInt32(id - 1), 0, 1, [1])) }   // and a late one
+        }
+    }
 }
+

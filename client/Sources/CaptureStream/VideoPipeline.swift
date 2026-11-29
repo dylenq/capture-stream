@@ -45,7 +45,9 @@ final class VideoPipeline {
         var nextDue = 0.0
     }
     private let state = OSAllocatedUnfairLock(initialState: PictureState())
-    private let upscaler = Upscaler()
+    private let upscaler: FrameUpscaling?
+    /// Tests see each frame here instead of the display layer.
+    private let showHook: ((CVImageBuffer) -> Void)?
     private var defaultsObserver: NSObjectProtocol?
 
     /// "1280×720 → 2560×1440" while upscaling, a reason when it's on but not upscaling, nil when off.
@@ -56,9 +58,12 @@ final class VideoPipeline {
         state.withLock { $0.viewPixels = (width, height) }
     }
 
-    init(stats: StreamStats, frameHook: ((FrameAssembler.Completed) -> Void)? = nil) {
+    init(stats: StreamStats, frameHook: ((FrameAssembler.Completed) -> Void)? = nil,
+         upscaler: FrameUpscaling? = Upscaler(), showHook: ((CVImageBuffer) -> Void)? = nil) {
         self.stats = stats
         self.frameHook = frameHook
+        self.upscaler = upscaler
+        self.showHook = showHook
         self.renderer = displayLayer.sampleBufferRenderer
         displayLayer.videoGravity = .resizeAspect
         displayLayer.backgroundColor = NSColor.black.cgColor
@@ -183,7 +188,8 @@ final class VideoPipeline {
     }
 
     /// Shows the frame, through the MetalFX upscaler when it's on and the view is bigger than the frame.
-    private func present(_ image: CVPixelBuffer, captureMicros: UInt64) {
+    /// Video queue only (internal so tests can drive it through `queue.sync`).
+    func present(_ image: CVPixelBuffer, captureMicros: UInt64) {
         let submitted = generation
         presentedSeq &+= 1
         let seq = presentedSeq
@@ -207,6 +213,15 @@ final class VideoPipeline {
             let (outW, outH) = Self.upscaleSize(settings.target, width: inW, height: inH, view: current.viewPixels)
             var status = "\(settings.target == .window ? "window" : settings.target.label) not larger than \(inW)×\(inH)"
             if outW > inW, outH > inH {
+                // The GPU already holds as many frames as it may: show this one raw rather than queue it
+                // behind them. The status text stays as it was, so it does not flicker while the GPU is
+                // merely behind.
+                if upscaler.isBusy {
+                    shownSeq = seq
+                    show(image)
+                    stats.frameShown(captureMicros: captureMicros)
+                    return
+                }
                 let started = upscaler.upscale(image, width: outW, height: outH,
                                                method: .metalFX(sharpness: Float(settings.sharpness)), completion: showLater)
                 if started {
@@ -273,6 +288,7 @@ final class VideoPipeline {
     }
 
     private func show(_ image: CVImageBuffer) {
+        if let showHook { showHook(image); return }
         var format: CMVideoFormatDescription?
         CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: image, formatDescriptionOut: &format)
         guard let format else { return }

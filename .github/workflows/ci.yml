@@ -44,7 +44,5 @@ jobs:
         run: swift build -c release
       - name: Test
         run: swift test
-      # Phase 3 (CLI-01) removes continue-on-error and makes this step blocking.
       - name: Test with ThreadSanitizer
         run: swift test --sanitize=thread
-        continue-on-error: true

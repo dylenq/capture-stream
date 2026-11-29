@@ -2,6 +2,26 @@ import CoreVideo
 import Metal
 import MetalFX
 import VideoToolbox
+import os
+
+/// What `VideoPipeline` needs from an upscaler, so a test can stand in for the GPU.
+protocol FrameUpscaling: AnyObject {
+    /// True while the GPU already has as many frames as it may; `upscale` then declines.
+    var isBusy: Bool { get }
+    func upscale(_ image: CVPixelBuffer, width outW: Int, height outH: Int, method: Upscaler.Method,
+                 completion: @escaping (CVPixelBuffer) -> Void) -> Bool
+}
+
+/// Counts command buffers committed and not yet completed. Its own lock, not the upscaler's, so the
+/// GPU's completed handler never waits behind an `upscale` call that is still encoding.
+final class InFlightCounter {
+    private let count = OSAllocatedUnfairLock(initialState: 0)
+
+    func enter() { count.withLock { $0 += 1 } }
+    /// Clamped at 0 so a stray extra call cannot make the counter negative.
+    func leave() { count.withLock { $0 = max($0 - 1, 0) } }
+    var isFull: Bool { count.withLock { $0 >= Upscaler.maxInFlight } }
+}
 
 /// Upscales decoded frames on the GPU, with the MetalFX spatial scaler or with plain
 /// nearest-neighbour sampling ("sharp pixels"; AVSampleBufferDisplayLayer ignores the layer's
@@ -10,7 +30,9 @@ import VideoToolbox
 /// IOSurface-backed pixel buffer the display layer can show.
 /// Safe to call from any thread; work is serialised internally and runs in GPU queue order,
 /// so frames come out in the order they went in.
-final class Upscaler {
+final class Upscaler: FrameUpscaling {
+    /// Frames the GPU may hold at once; beyond this the pipeline shows the raw frame instead of queueing.
+    static let maxInFlight = 2
     private let device: MTLDevice
     private let queue: MTLCommandQueue
     private let textureCache: CVMetalTextureCache
@@ -19,6 +41,7 @@ final class Upscaler {
     private let sharpen: MTLComputePipelineState?
     private let nearest: MTLComputePipelineState?
     private let lock = NSLock()
+    private let inFlight = InFlightCounter()
 
     enum Method: Equatable {
         case metalFX(sharpness: Float)
@@ -53,12 +76,16 @@ final class Upscaler {
         nearest = pipeline("nearest")
     }
 
+    var isBusy: Bool { inFlight.isFull }
+
     /// Encodes the upscale and returns true; `completion` gets the upscaled frame once the GPU
-    /// finishes. Returns false (and never calls `completion`) if this size can't be upscaled.
+    /// finishes. Returns false (and never calls `completion`) if this size can't be upscaled or
+    /// the GPU is already `maxInFlight` frames behind. Never blocks.
     func upscale(_ image: CVPixelBuffer, width outW: Int, height outH: Int, method: Method,
                  completion: @escaping (CVPixelBuffer) -> Void) -> Bool {
         lock.lock()
         defer { lock.unlock() }
+        if isBusy { return false }
         if method == .nearest, nearest == nil { return false }
         let wanted = Config(inW: CVPixelBufferGetWidth(image), inH: CVPixelBufferGetHeight(image),
                             outW: outW, outH: outH, metalFX: method != .nearest)
@@ -109,7 +136,11 @@ final class Upscaler {
         }
 
         CVBufferPropagateAttachments(input, output)
-        commands.addCompletedHandler { buffer in
+        // Every early return is above, so nothing is counted that is not committed. The handler runs for
+        // every status, so the count always comes back down.
+        inFlight.enter()
+        commands.addCompletedHandler { [inFlight] buffer in
+            inFlight.leave()
             // Holding the CVMetalTextures until here keeps their IOSurfaces alive for the GPU.
             withExtendedLifetime((inTex, outTex)) {
                 if buffer.status == .completed { completion(output) }

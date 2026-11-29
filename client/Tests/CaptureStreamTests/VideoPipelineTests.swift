@@ -1,4 +1,5 @@
 import CoreMedia
+import CoreVideo
 import ImageIO
 import UniformTypeIdentifiers
 import VideoToolbox
@@ -11,7 +12,7 @@ final class VideoPipelineTests: XCTestCase {
     /// is replaced by a hook, so no decoder or GPU is needed. Run under --sanitize=thread.
     func testAssemblerPathAndResetFromManyThreads() {
         let completed = OSAllocatedUnfairLock(initialState: 0)
-        let pipeline = VideoPipeline(stats: StreamStats()) { _ in completed.withLock { $0 += 1 } }
+        let pipeline = VideoPipeline(stats: StreamStats(), frameHook: { _ in completed.withLock { $0 += 1 } })
         let payload = [UInt8](repeating: 7, count: 8)
         DispatchQueue.concurrentPerform(iterations: 20_000) { i in
             if i % 50 == 0 {
@@ -48,11 +49,112 @@ final class VideoPipelineTests: XCTestCase {
     }
 
     func testRepeatedResetFromTestThreadNeverTraps() {
-        let pipeline = VideoPipeline(stats: StreamStats()) { _ in }
+        let pipeline = VideoPipeline(stats: StreamStats(), frameHook: { _ in })
         for i in 0..<200 {
             pipeline.reset(width: i % 2 == 0 ? 0 : 64, height: i % 2 == 0 ? 0 : 48)
             pipeline.queue.sync {}
         }
+    }
+
+    // MARK: - Busy GPU shows the raw frame (CLI-08), no GPU needed
+
+    /// Stands in for the GPU: reports busy or not, and holds completions until the test fires them.
+    private final class FakeUpscaler: FrameUpscaling {
+        var busy = false
+        var accepts = true
+        private(set) var calls = 0
+        var completions: [(CVPixelBuffer) -> Void] = []
+        var isBusy: Bool { busy }
+        func upscale(_ image: CVPixelBuffer, width: Int, height: Int, method: Upscaler.Method,
+                     completion: @escaping (CVPixelBuffer) -> Void) -> Bool {
+            calls += 1
+            guard accepts, !busy else { return false }
+            completions.append(completion)
+            return true
+        }
+    }
+
+    /// The frames the pipeline handed to its display step, in order.
+    private final class ShownLog {
+        private let lock = NSLock()
+        private var frames: [CVImageBuffer] = []
+        func add(_ frame: CVImageBuffer) { lock.lock(); frames.append(frame); lock.unlock() }
+        var count: Int { lock.lock(); defer { lock.unlock() }; return frames.count }
+        var first: CVImageBuffer? { lock.lock(); defer { lock.unlock() }; return frames.first }
+    }
+
+    private static func pixelBuffer() throws -> CVPixelBuffer {
+        var buffer: CVPixelBuffer?
+        CVPixelBufferCreate(nil, 64, 48, kCVPixelFormatType_32BGRA, nil, &buffer)
+        return try XCTUnwrap(buffer)
+    }
+
+    /// A pipeline with upscaling turned on and a view big enough to upscale into. The setting is read
+    /// from UserDefaults when the pipeline is created, so it is removed again when the test ends.
+    private func upscalingPipeline(_ upscaler: FrameUpscaling?, shown: ShownLog)
+        -> VideoPipeline {
+        UserDefaults.standard.set(true, forKey: VideoSettings.Key.upscale)
+        addTeardownBlock { UserDefaults.standard.removeObject(forKey: VideoSettings.Key.upscale) }
+        let pipeline = VideoPipeline(stats: StreamStats(), upscaler: upscaler, showHook: { shown.add($0) })
+        pipeline.setViewPixelSize(width: 256, height: 192)
+        return pipeline
+    }
+
+    func testBusyUpscalerShowsRawFrameWithoutCallingIt() throws {
+        let fake = FakeUpscaler()
+        fake.busy = true
+        let shown = ShownLog()
+        let pipeline = upscalingPipeline(fake, shown: shown)
+        let frame = try Self.pixelBuffer()
+        pipeline.queue.sync { pipeline.present(frame, captureMicros: 1) }
+        XCTAssertEqual(fake.calls, 0, "a busy GPU must not be asked to take another frame")
+        XCTAssertEqual(shown.count, 1, "the frame must go out raw instead")
+        XCTAssertTrue(shown.first === frame)
+    }
+
+    func testNoUpscalerStillDeliversTheFrame() throws {
+        let shown = ShownLog()
+        let pipeline = upscalingPipeline(nil, shown: shown)
+        pipeline.queue.sync { pipeline.present(try! Self.pixelBuffer(), captureMicros: 1) }
+        XCTAssertEqual(shown.count, 1)
+    }
+
+    func testIdleUpscalerTakesTheFrameAndShowsItWhenDone() throws {
+        let fake = FakeUpscaler()
+        let shown = ShownLog()
+        let pipeline = upscalingPipeline(fake, shown: shown)
+        pipeline.queue.sync { pipeline.present(try! Self.pixelBuffer(), captureMicros: 1) }
+        XCTAssertEqual(fake.calls, 1)
+        XCTAssertEqual(shown.count, 0, "the frame belongs to the GPU until it completes")
+        let upscaled = try Self.pixelBuffer()
+        fake.completions[0](upscaled)
+        pipeline.queue.sync {}
+        XCTAssertTrue(shown.first === upscaled)
+    }
+
+    func testOlderUpscaledFrameNeverReplacesNewerRawOne() throws {
+        let fake = FakeUpscaler()
+        let shown = ShownLog()
+        let pipeline = upscalingPipeline(fake, shown: shown)
+        pipeline.queue.sync { pipeline.present(try! Self.pixelBuffer(), captureMicros: 1) }  // frame 1 on the GPU
+        fake.busy = true
+        let raw = try Self.pixelBuffer()
+        pipeline.queue.sync { pipeline.present(raw, captureMicros: 2) }                       // frame 2 shown raw
+        fake.completions[0](try Self.pixelBuffer())                                           // frame 1 finishes late
+        pipeline.queue.sync {}
+        XCTAssertEqual(shown.count, 1)
+        XCTAssertTrue(shown.first === raw)
+    }
+
+    func testUpscaledFrameFromBeforeAResetIsDropped() throws {
+        let fake = FakeUpscaler()
+        let shown = ShownLog()
+        let pipeline = upscalingPipeline(fake, shown: shown)
+        pipeline.queue.sync { pipeline.present(try! Self.pixelBuffer(), captureMicros: 1) }
+        pipeline.reset(width: 0, height: 0)
+        fake.completions[0](try Self.pixelBuffer())
+        pipeline.queue.sync {}
+        XCTAssertEqual(shown.count, 0)
     }
 
     static func makeJPEG(width: Int, height: Int) throws -> Data {

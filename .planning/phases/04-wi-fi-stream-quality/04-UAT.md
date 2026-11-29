@@ -44,13 +44,30 @@ Pacing adds about 4 ms of video delay by design (3.7 to 4.0 ms measured on loopb
 - Network loss is zero either way: your link does not need pacing. Set `pace = false` for the lower delay.
 - Added delay well above 5 ms: note the spread line and M; something is delaying the pacer.
 
-- [ ] Item 1 done, figures written down
+- [x] Item 1 done, figures written down
+
+Measured 2026-11-29, about 21:46 local, Mac on Wi-Fi to the Linux box (`yeetserver`, 4 cores) with the capture card, 1080p60, `tools/probe.py --seconds 20`, two pairs. Both settings were run on a temporary second server instance (port 47110) whose config differed only in `pace`, so the installed config was not touched during the runs.
+
+| run | pace | complete | incomplete | missing | fps | Mbps | delay median / p90 | spread median / p90 | M |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | on | 1173 | 0 | 0 | 58.6 | 46.6 | 13.5 / 16.2 ms | 11.3 / 14.0 ms | 0 |
+| 2 | off | 1184 | 0 | 0 | 59.2 | 47.0 | 9.2 / 16.2 ms | 8.0 / 12.8 ms | - |
+| 3 | on | 1184 | 0 | 0 | 59.2 | 47.0 | 12.5 / 15.6 ms | 11.1 / 13.7 ms | 0 |
+| 4 | off | 1188 | 0 | 0 | 59.4 | 47.2 | 10.0 / 13.2 ms | 8.4 / 11.6 ms | - |
+
+Result: network loss was zero with pacing on and off. Pacing added about 3.4 ms of median delay (13.0 ms against 9.6 ms) and about 3 ms of spread. By the decision rule ("loss is zero either way: your link does not need pacing"), `pace = false` was set in the server's `~/.config/capture-stream/config.toml` (backup beside it as `config.toml.before-pace`), and a 15 s check afterwards read 867 complete, 0 incomplete, 0 missing, delay median 10.4 ms.
+
+Limits of this measurement: 80 seconds in total, one position, one evening. It says pacing is not needed on this link at this range; it says nothing about a weaker signal, where burst loss would show first. Not measured: server CPU with pacing on and off.
+
+Open question for the owner: the approved plan said to make `pace = false` the default if pacing added more than 3 ms of delay without reducing lost frames. That is what was measured here. The repository default is still `true`.
+
+The unpaced spread on the real link is already 8 ms, against 0.5 ms on loopback: the link itself takes that long to carry one frame of about 99 KB.
 
 ### 2. The card's real frame size
 
 From the `video:` line of the probe: Mbps divided by fps gives bytes per frame (Mbps times 1,000,000, divided by 8, divided by fps); divide that by 1380 for datagrams per frame. Loopback with the demo source gives about 39 datagrams per frame at 720p60 and 65 at 1080p60; report what the card gives at 1080p60 and 720p60.
 
-- [ ] Item 2 done, frame sizes written down
+- [x] Item 2 done for 1080p60: about 47 Mbps at 59 fps is about 99 KB a frame, which is 72 datagrams. 720p60 not measured.
 
 ### 3. Stats overlay text fits
 

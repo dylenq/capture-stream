@@ -2,6 +2,7 @@ import Foundation
 
 /// The control connection's life cycle as a pure value: events and the time they happened in,
 /// effects out. No sockets, timers or clocks, so every transition is unit-tested directly.
+/// `now` must come from a clock that keeps counting while the Mac sleeps (see `StreamClient.clock`).
 /// `StreamClient` feeds it events, performs the effects and mirrors `state` to the views.
 struct ConnectionMachine {
     enum State: Equatable {
@@ -74,6 +75,9 @@ struct ConnectionMachine {
     private var streamingSince: TimeInterval?
     /// When the link was lost; the 30 s give-up window runs from here until it is restarted.
     private var windowStart: TimeInterval?
+    /// When the previous tick was seen. A gap longer than the give-up window means the Mac slept or the
+    /// process was stopped, and the server has long since dropped us (and may have a new owner).
+    private var lastTick: TimeInterval?
     private var attempt = 0
     private var warning: (shownAt: TimeInterval, baseline: Int?)?
 
@@ -89,6 +93,7 @@ struct ConnectionMachine {
             windowStart = nil
             attempt = 0
             warning = nil
+            lastTick = nil
             linkUp = true
             connectDeadline = now + Self.connectTimeout
             out += [.setWarning(nil), .bindReceivers, .openConnection(token: token), .startTimer]
@@ -141,6 +146,11 @@ struct ConnectionMachine {
 
         case .tick(_, let framesShown):
             guard linkUp else { break }
+            defer { lastTick = now }
+            if isReconnecting, suspended(now) {
+                terminate(.failed(Self.lostMessage), &out, bye: false)
+                break
+            }
             if tcpUp { out.append(.sendPing) }
             if let w = warning {
                 if let baseline = w.baseline {
@@ -192,9 +202,19 @@ struct ConnectionMachine {
         return false
     }
 
+    /// More than the give-up window has passed since the previous tick, which arrive every second.
+    private func suspended(_ now: TimeInterval) -> Bool {
+        guard let last = lastTick else { return false }
+        return now - last > Self.giveUpWindow
+    }
+
     /// The connection is gone or unusable. Only a session that reached streaming comes back.
     private mutating func connectionEnded(_ message: String, _ now: TimeInterval, _ out: inout [Effect]) {
         switch state {
+        case .streaming where suspended(now):
+            // Reconnecting after a long suspension could take the stream back from a client that connected
+            // meanwhile; the user decides instead.
+            terminate(.failed(Self.lostMessage), &out, bye: false)
         case .streaming:
             tearDown(&out, bye: false)
             token += 1
@@ -243,6 +263,7 @@ struct ConnectionMachine {
         out += [.allowDisplaySleep, .releaseReceivers, .setWarning(nil)]
         state = end
         windowStart = nil
+        lastTick = nil
         attempt = 0
         warning = nil
     }

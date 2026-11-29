@@ -294,6 +294,82 @@ final class ConnectionMachineTests: XCTestCase {
         XCTAssertTrue(fx.contains(.allowDisplaySleep))
     }
 
+    // MARK: - Suspension (WR-02)
+
+    /// Streaming with a pong and a tick every second up to `until`.
+    private func streamingWithTicks(until: TimeInterval) -> M {
+        var m = streaming(at: 100)
+        var t = 101.0
+        while t <= until {
+            _ = m.handle(.pong(token: m.token), now: t)
+            _ = tick(&m, t)
+            t += 1
+        }
+        return m
+    }
+
+    func testLongGapBetweenTicksEndsTheSessionInsteadOfReconnecting() {
+        var m = streamingWithTicks(until: 105)
+        let fx = tick(&m, 140)                          // the Mac slept for 35 s; no pong since 105
+        XCTAssertEqual(m.state, .failed(M.lostMessage))
+        XCTAssertFalse(hasRetry(fx))
+        XCTAssertTrue(fx.contains(.releaseReceivers))
+        XCTAssertTrue(fx.contains(.allowDisplaySleep))
+        XCTAssertTrue(fx.contains(.closeConnection(sayBye: false)))
+    }
+
+    func testGapJustOverTheWindowEndsAndJustUnderReconnects() {
+        var over = streamingWithTicks(until: 105)
+        _ = tick(&over, 135.1)
+        XCTAssertEqual(over.state, .failed(M.lostMessage))
+        var under = streamingWithTicks(until: 105)
+        _ = tick(&under, 134.9)
+        XCTAssertEqual(under.state, .reconnecting(attempt: 1))
+    }
+
+    func testLongGapWithAFreshPongKeepsStreaming() {
+        var m = streamingWithTicks(until: 105)
+        _ = m.handle(.pong(token: m.token), now: 139.9)  // the link survived the stall
+        _ = tick(&m, 140)
+        XCTAssertEqual(m.state, .streaming)
+    }
+
+    func testShortStallStillReconnects() {
+        var m = streamingWithTicks(until: 105)
+        _ = tick(&m, 109)                                // 4 s with no pong and no tick
+        XCTAssertEqual(m.state, .reconnecting(attempt: 1))
+    }
+
+    func testConnectionClosedAfterALongSuspensionEndsTheSession() {
+        var m = streamingWithTicks(until: 105)
+        let fx = m.handle(.tcpClosed(token: m.token), now: 200)
+        XCTAssertEqual(m.state, .failed(M.lostMessage))
+        XCTAssertFalse(hasRetry(fx))
+    }
+
+    func testReconnectInProgressGivesUpAtOnceAfterALongGap() {
+        var m = streamingWithTicks(until: 105)
+        _ = m.handle(.tcpClosed(token: m.token), now: 105.5)
+        _ = m.handle(.retryFired(token: m.token), now: 106)
+        _ = tick(&m, 107)
+        XCTAssertEqual(m.state, .reconnecting(attempt: 1))
+        let fx = tick(&m, 140)
+        XCTAssertEqual(m.state, .failed(M.lostMessage))
+        XCTAssertFalse(hasRetry(fx))
+        XCTAssertTrue(fx.contains(.releaseReceivers))
+    }
+
+    func testNewConnectAfterAnIdleHourIsNotTreatedAsASuspension() {
+        var m = streamingWithTicks(until: 105)
+        _ = m.handle(.userDisconnect, now: 106)
+        _ = m.handle(.userConnect, now: 4000)
+        _ = m.handle(.tcpReady(token: m.token), now: 4000.1)
+        _ = m.handle(.ok(token: m.token), now: 4000.2)
+        _ = m.handle(.pong(token: m.token), now: 4001)
+        _ = tick(&m, 4001)
+        XCTAssertEqual(m.state, .streaming)
+    }
+
     // MARK: - Stale tokens and user actions during reconnect
 
     func testStaleTokenIgnoredForEveryEventKind() {

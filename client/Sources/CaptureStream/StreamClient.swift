@@ -72,10 +72,15 @@ final class StreamClient: ObservableObject {
         feed(.userDisconnect)
     }
 
-    private nonisolated static func uptime() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
+    /// Seconds on a clock that keeps counting while the Mac sleeps (clock_gettime(3): CLOCK_MONOTONIC continues
+    /// to increment while the system is asleep; CLOCK_UPTIME_RAW and `systemUptime` do not), so the machine
+    /// can see a long suspension as a long gap between ticks.
+    private nonisolated static func clock() -> TimeInterval {
+        TimeInterval(clock_gettime_nsec_np(CLOCK_MONOTONIC)) / 1_000_000_000
+    }
 
     /// The only way anything reaches the machine: it decides, this performs its effects.
-    private func feed(_ event: ConnectionMachine.Event, at now: TimeInterval = StreamClient.uptime()) {
+    private func feed(_ event: ConnectionMachine.Event, at now: TimeInterval = StreamClient.clock()) {
         let effects = machine.handle(event, now: now)
         var failure: String?
         for effect in effects {
@@ -184,7 +189,7 @@ final class StreamClient: ObservableObject {
         let connection = NWConnection(host: NWEndpoint.Host(hostPart), port: port, using: .tcp)
         control = connection
         connection.stateUpdateHandler = { [weak self] newState in
-            let at = Self.uptime()
+            let at = Self.clock()
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { self?.controlStateChanged(newState, token, at) }
             }
@@ -223,7 +228,7 @@ final class StreamClient: ObservableObject {
         let source = DispatchSource.makeTimerSource(queue: controlQueue)
         source.schedule(deadline: .now() + 1, repeating: 1, leeway: .milliseconds(20))
         source.setEventHandler { [weak self] in
-            let at = Self.uptime()
+            let at = Self.clock()
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self else { return }
@@ -270,7 +275,7 @@ final class StreamClient: ObservableObject {
     /// The completion runs on `controlQueue`, so the arrival times are taken before the hop to main.
     private func receive(_ token: Int, _ connection: NWConnection) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
-            let at = Self.uptime()
+            let at = Self.clock()
             let wall = Date().timeIntervalSince1970
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {

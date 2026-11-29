@@ -61,6 +61,9 @@ A brownfield reliability milestone for a working low-delay streamer. Phases are 
   6. When the GPU falls behind, a frame is shown without upscaling instead of being queued
 
 **Plans**: TBD
+- [x] 03-01-PLAN.md
+- [x] 03-02-PLAN.md
+- [x] 03-03-PLAN.md
 
 ### Phase 4: Wi-Fi stream quality
 
@@ -85,5 +88,5 @@ Phases 2 and 3 touch different languages and files (`server/` vs `client/`) and 
 |-------|----------------|--------|-----------|
 | 1. Test and CI foundations | 3/3 | Complete    | 2026-11-29 |
 | 2. Server reliability | 3/3 | Complete    | 2026-11-29 |
-| 3. Client reliability | 0/0 | Not started | - |
+| 3. Client reliability | 3/3 | In Progress | - |
 | 4. Wi-Fi stream quality | 0/0 | Not started | - |

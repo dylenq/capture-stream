@@ -13,7 +13,7 @@ struct ContentView: View {
 
     var body: some View {
         Group {
-            if client.state == .streaming {
+            if client.state.showsStream {
                 streamView
             } else {
                 connectView
@@ -53,6 +53,9 @@ struct ContentView: View {
             }
             .overlay(alignment: .bottom) {
                 VStack(spacing: 8) {
+                    if case .reconnecting = client.state {
+                        Banner(text: "Reconnecting…", color: .gray)
+                    }
                     if let warning = client.warning {
                         Banner(text: warning, color: .red)
                     }

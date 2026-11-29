@@ -109,6 +109,12 @@ def validate_config(config):
     for name, mode in modes.items():
         if type(mode) is not dict:
             raise ConfigError(f"mode {name}: must be a table with width, height and fps")
+        extra = sorted(set(mode) - {"width", "height", "fps"})
+        if extra:
+            # A top-level key written after a [modes.*] table belongs to that table in TOML and would
+            # be ignored without a word, for example a "pace = false" added at the end of the file.
+            raise ConfigError(f"mode {name}: unknown key {extra[0]}; server settings such as pace must "
+                              f"come before the first [modes.*] table")
         if not all(is_int(mode.get(k)) for k in ("width", "height", "fps")):
             raise ConfigError(f"mode {name}: width, height and fps must be whole numbers")
         if not (MIN_SIZE <= mode["width"] <= MAX_SIZE and MIN_SIZE <= mode["height"] <= MAX_SIZE

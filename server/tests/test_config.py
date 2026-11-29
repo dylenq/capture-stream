@@ -109,6 +109,16 @@ class ValidateConfigTest(StrictTestCase):
     def test_mode_entry_not_a_table(self):
         self.bad(self.config(modes={"720p60": 5}))
 
+    def test_setting_written_after_a_modes_table_is_an_error_not_ignored(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "config.toml")
+            with open(path, "w") as f:
+                f.write("[modes.small]\nwidth = 640\nheight = 480\nfps = 30\npace = false\n")
+            with self.assertRaises(srv.ConfigError) as caught:
+                srv.validate_config(srv.load_config(path))
+        self.assertIn("mode small: unknown key pace", str(caught.exception))
+        self.assertIn("before the first [modes.*] table", str(caught.exception))
+
     def test_bad_mode_fields(self):
         base = {"width": 640, "height": 480, "fps": 30}
         rows = [{"width": 640.5}, {"fps": None}, {"width": True}, {"width": 159}, {"width": 4097},

@@ -12,6 +12,7 @@ import json
 import socket
 import statistics
 import struct
+import sys
 import threading
 import time
 
@@ -118,7 +119,11 @@ def main():
             print(f"{name} capture->receive delay: median {statistics.median(d):.1f} ms, "
                   f"p90 {d[int(len(d) * 0.9)]:.1f} ms")
     print(f"audio: {len(audio_seqs)} packets ({len(audio_seqs) * 0.005:.1f} s of sound), {gaps} gaps")
+    ok = bool(complete) and bool(audio_seqs)
+    if not ok:
+        print("FAIL: no complete video frame" if not complete else "FAIL: no audio packets", file=sys.stderr)
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

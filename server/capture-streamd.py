@@ -518,28 +518,32 @@ class Server:
             session = Session(self.next_gen, writer, request["mode"], request["mode_name"], peer_ip,
                               request["video_port"], request["audio_port"])
             await self.run_hook("pre_start")
-            try:
-                streamer = self.streamer_factory(self.config, session.mode, peer_ip, session.video_port,
-                                                 session.audio_port, session.counters)
-                await start_streamer(streamer)
-            except Exception as e:
-                error = f"couldn't start ffmpeg: {e}"
-                log.error("%s (client %s)", error, peer_ip)
-                await self.run_hook("post_stop")  # pre_start ran, so pair it
+            if self.closing:  # a shutdown began while the hook ran
+                error = "server is shutting down"
+                await self.run_hook("post_stop")
             else:
-                session.streamer = streamer
-                self.session = session
-                session.supervisor = self._spawn(self._supervise(session))
-                # Queued before the lock is released, so a takeover's "stopped" can never overtake
-                # it. write() does not wait for the client; the caller drains afterwards.
                 try:
-                    writer.write(json.dumps({"type": "ok", "mode": session.mode_name,
-                                             "modes": list(self.config["modes"]),
-                                             **session.mode}).encode() + b"\n")
-                except (OSError, RuntimeError):
-                    pass  # the client went away; its handler stops the session
-                log.info("streaming %s %dx%d@%d to %s", session.mode_name, session.mode["width"],
-                         session.mode["height"], session.mode["fps"], peer_ip)
+                    streamer = self.streamer_factory(self.config, session.mode, peer_ip, session.video_port,
+                                                     session.audio_port, session.counters)
+                    await start_streamer(streamer)
+                except Exception as e:
+                    error = f"couldn't start ffmpeg: {e}"
+                    log.error("%s (client %s)", error, peer_ip)
+                    await self.run_hook("post_stop")  # pre_start ran, so pair it
+                else:
+                    session.streamer = streamer
+                    self.session = session
+                    session.supervisor = self._spawn(self._supervise(session))
+                    # Queued before the lock is released, so a takeover's "stopped" can never overtake
+                    # it. write() does not wait for the client; the caller drains afterwards.
+                    try:
+                        writer.write(json.dumps({"type": "ok", "mode": session.mode_name,
+                                                 "modes": list(self.config["modes"]),
+                                                 **session.mode}).encode() + b"\n")
+                    except (OSError, RuntimeError):
+                        pass  # the client went away; its handler stops the session
+                    log.info("streaming %s %dx%d@%d to %s", session.mode_name, session.mode["width"],
+                             session.mode["height"], session.mode["fps"], peer_ip)
         # A stalled client must never hold up a transition, so the notice goes out after the lock.
         if old is not None and old.owner is not writer:
             await send_quietly(old.owner, {"type": "stopped", "reason": "another client connected"})
@@ -605,11 +609,20 @@ class Server:
 
     async def shutdown(self):
         """Refuse new hellos, stop the session (post_stop), then drop every control connection."""
-        async with self.lock:
-            self.closing = True
+        self.closing = True  # before the lock: a start in flight finishes, but no new one begins
         await self.stop_session()
         for w in list(self.writers):
             w.close()
+
+    def kill_streamer(self):
+        """Last resort before a forced exit: SIGKILL ffmpeg's process group so it is not orphaned."""
+        session = self.session
+        proc = session.streamer.proc if session is not None and session.streamer is not None else None
+        if proc is not None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
 
     async def handle(self, reader, writer):
         peer = writer.get_extra_info("peername")
@@ -771,8 +784,16 @@ async def main():
     log.info("listening on %s:%d", config["listen"], config["control_port"])
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
-    loop.add_signal_handler(signal.SIGTERM, stop.set)
-    loop.add_signal_handler(signal.SIGINT, stop.set)
+
+    def on_signal():
+        if stop.is_set():  # a second signal means "now", whatever the shutdown is waiting for
+            log.error("second signal while shutting down; exiting")
+            server.kill_streamer()
+            os._exit(1)
+        stop.set()
+
+    loop.add_signal_handler(signal.SIGTERM, on_signal)
+    loop.add_signal_handler(signal.SIGINT, on_signal)
     await stop.wait()
     log.info("shutting down")
     tcp.close()  # no new connections first

@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Play PS5 on a Mac: capture card, Remote Play or network</title>
+<meta name="description" content="Use a MacBook as a screen for PS5, PS4, Switch or Xbox: a USB capture card, Remote Play, or a card on a Linux box streamed to the Mac.">
+<link rel="canonical" href="https://dylenq.github.io/capture-stream/play-console-on-mac/">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0d1117">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="capture-stream">
+<meta property="og:title" content="Play PS5 on a Mac: capture card, Remote Play or network">
+<meta property="og:description" content="Use a MacBook as a screen for PS5, PS4, Switch or Xbox: a USB capture card, Remote Play, or a card on a Linux box streamed to the Mac.">
+<meta property="og:url" content="https://dylenq.github.io/capture-stream/play-console-on-mac/">
+<meta property="og:image" content="https://dylenq.github.io/capture-stream/images/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="capture-stream: console to capture card to Linux server to Mac app">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Play PS5 on a Mac: capture card, Remote Play or network">
+<meta name="twitter:description" content="Use a MacBook as a screen for PS5, PS4, Switch or Xbox: a USB capture card, Remote Play, or a card on a Linux box streamed to the Mac.">
+<meta name="twitter:image" content="https://dylenq.github.io/capture-stream/images/social-preview.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "TechArticle",
+      "headline": "Play your PS5 on a Mac screen (PS4, Switch and Xbox too)",
+      "description": "Use a MacBook as a screen for PS5, PS4, Switch or Xbox: a USB capture card, Remote Play, or a card on a Linux box streamed to the Mac.",
+      "url": "https://dylenq.github.io/capture-stream/play-console-on-mac/",
+      "mainEntityOfPage": "https://dylenq.github.io/capture-stream/play-console-on-mac/",
+      "image": "https://dylenq.github.io/capture-stream/images/social-preview.png",
+      "datePublished": "2026-12-24",
+      "dateModified": "2026-12-24",
+      "author": {
+        "@type": "Person",
+        "name": "dylenq",
+        "url": "https://dylenq.github.io/"
+      }
+    },
+    {
+      "@type": "BreadcrumbList",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "capture-stream",
+          "item": "https://dylenq.github.io/capture-stream/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "Play a console on a Mac",
+          "item": "https://dylenq.github.io/capture-stream/play-console-on-mac/"
+        }
+      ]
+    }
+  ]
+}
+</script>
+<style>
+  :root {
+    --bg: #ffffff; --bg-alt: #f6f8fa; --text: #1f2328; --muted: #57606a; --border: #d0d7de;
+    --accent: #0969da; --accent-text: #ffffff; --code-bg: #f6f8fa; --good: #1a7f37;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0d1117; --bg-alt: #161b22; --text: #e6edf3; --muted: #8b949e; --border: #30363d;
+      --accent: #2f81f7; --accent-text: #ffffff; --code-bg: #161b22; --good: #3fb950;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 17px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+  a { color: var(--accent); }
+  .wrap { max-width: 1040px; margin: 0 auto; padding: 0 20px; }
+  header.hero { padding: 72px 0 40px; text-align: center; }
+  .hero h1 { font-size: clamp(34px, 6vw, 56px); line-height: 1.1; margin: 0 0 16px; letter-spacing: -0.02em; }
+  .hero p.lead { font-size: clamp(18px, 2.4vw, 22px); color: var(--muted); max-width: 760px; margin: 0 auto 28px; }
+  .buttons { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+  .btn { display: inline-block; padding: 12px 22px; border-radius: 10px; font-weight: 600; text-decoration: none;
+         border: 1px solid var(--border); color: var(--text); background: var(--bg-alt); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+  .small { font-size: 14px; color: var(--muted); margin-top: 12px; }
+  figure { margin: 0; }
+  img { max-width: 100%; height: auto; display: block; margin: 0 auto; }
+  .shot { margin: 8px auto 0; }
+  section { padding: 56px 0; border-top: 1px solid var(--border); }
+  section.alt { background: var(--bg-alt); }
+  h2 { font-size: 30px; margin: 0 0 20px; letter-spacing: -0.01em; }
+  h3 { font-size: 19px; margin: 0 0 6px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 22px; }
+  .card { background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 20px; }
+  .card p { margin: 0; color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; font-size: 16px; }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 600; }
+  td.num { font-variant-numeric: tabular-nums; }
+  .good { color: var(--good); font-weight: 600; }
+  pre { background: var(--code-bg); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px;
+        overflow-x: auto; font-size: 14px; line-height: 1.5; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  ol li { margin-bottom: 10px; }
+  details { border: 1px solid var(--border); border-radius: 10px; padding: 12px 16px; margin-bottom: 12px; background: var(--bg); }
+  summary { cursor: pointer; font-weight: 600; }
+  details p { margin: 10px 0 0; color: var(--muted); }
+  footer { padding: 32px 0 48px; color: var(--muted); font-size: 14px; text-align: center; border-top: 1px solid var(--border); }
+  .table-wrap { overflow-x: auto; }
+  @media (prefers-color-scheme: dark) { .btn.primary { background: #1f6feb; border-color: #1f6feb; } }
+  .doc { max-width: 800px; }
+  header.top { padding: 40px 20px 32px; }
+  header.top h1 { font-size: clamp(30px, 5.5vw, 46px); line-height: 1.15; letter-spacing: -0.02em; margin: 12px 0 16px; }
+  .lead { font-size: 20px; }
+  .crumbs { font-size: 14px; color: var(--muted); }
+  section { padding: 40px 0; }
+  h2 { font-size: clamp(24px, 4vw, 30px); line-height: 1.25; }
+  h3 { margin: 28px 0 8px; }
+  li { margin-bottom: 8px; }
+  p, li, td, th, h1, h2 { overflow-wrap: break-word; }
+  code { overflow-wrap: anywhere; }
+  pre code { overflow-wrap: normal; }
+  pre:focus-visible, .table-wrap:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  td { vertical-align: top; }
+  .alt .small, .small a { overflow-wrap: anywhere; }
+  @media (max-width: 640px) {
+    table.stack thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    table.stack, table.stack tbody, table.stack tr, table.stack th, table.stack td { display: block; width: 100%; }
+    table.stack tr { border: 1px solid var(--border); border-radius: 12px; margin-bottom: 14px; background: var(--bg); padding: 6px 0; }
+    table.stack th, table.stack td { border: 0; padding: 6px 14px; }
+    table.stack tbody th { color: var(--text); font-size: 18px; }
+    table.stack td::before { content: attr(data-label); display: block; font-size: 13px; font-weight: 600; color: var(--muted); }
+  }
+</style>
+</head>
+<body>
+
+<header class="top wrap doc">
+  <nav class="crumbs" aria-label="Breadcrumb"><a href="../">capture-stream</a> / Play a console on a Mac</nav>
+  <h1>Play your PS5 on a Mac screen (PS4, Switch and Xbox too)</h1>
+  <p class="lead">A MacBook's HDMI port only sends video out, so a cable alone cannot bring your PS5 in. Plug the PS5 into a USB capture card, plug the card into the Mac and open a viewer app; the built-in QuickTime Player will do. Turn HDCP off on the PS5 first (<strong>Settings &gt; System &gt; HDMI</strong>), or the screen stays black.
+  PS5, PS4 and Xbox also have official Remote Play with no card. If the console is in another room, a card on a Linux box can stream to the Mac over your network.</p>
+  <ul>
+    <li><strong>Console on the same desk:</strong> <a href="#card">plug the card into the Mac</a>.</li>
+    <li><strong>No card, PlayStation or Xbox:</strong> <a href="#remote-play">use Remote Play</a>.</li>
+    <li><strong>Console in another room and a spare Linux machine:</strong> <a href="#network">stream the card over the network</a>.</li>
+  </ul>
+</header>
+
+<main>
+<section class="alt"><div class="wrap doc">
+  <h2>The three ways compared</h2>
+  <table class="stack"><thead><tr><th scope="col">Question</th><th scope="col">Capture card in the Mac</th><th scope="col">Official Remote Play</th><th scope="col">Card on a Linux box (capture-stream)</th></tr></thead><tbody><tr><th scope="row">You need</th><td data-label="Capture card in the Mac">A USB (UVC) capture card, an HDMI cable, a viewer app</td><td data-label="Official Remote Play">An account and a network. No extra hardware</td><td data-label="Card on a Linux box (capture-stream)">A card, a Linux machine, an Apple Silicon Mac on macOS 14+</td></tr><tr><th scope="row">Delay</th><td data-label="Capture card in the Mac">Card, app and screen. No network leg</td><td data-label="Official Remote Play">Video encode plus your network, both directions</td><td data-label="Card on a Linux box (capture-stream)">Card and screen, plus about 12 ms measured on one home setup</td></tr><tr><th scope="row">Picture</th><td data-label="Capture card in the Mac">Limited by the card and the app</td><td data-label="Official Remote Play">Compressed again; depends on the connection</td><td data-label="Card on a Linux box (capture-stream)">The card's own MJPEG frames, not re-encoded</td></tr><tr><th scope="row">Cost</th><td data-label="Capture card in the Mac">The card. Several viewers are free</td><td data-label="Official Remote Play">No hardware to buy</td><td data-label="Card on a Linux box (capture-stream)">The card. The software is free (MIT)</td></tr><tr><th scope="row">Controller</th><td data-label="Capture card in the Mac">Stays on the console</td><td data-label="Official Remote Play">Connects to the Mac</td><td data-label="Card on a Linux box (capture-stream)">Stays on the console (one PS4 jailbreak exception)</td></tr><tr><th scope="row">Consoles</th><td data-label="Capture card in the Mac">Anything with HDMI out</td><td data-label="Official Remote Play">PS5 and PS4 (app), Xbox (browser)</td><td data-label="Card on a Linux box (capture-stream)">Anything with HDMI out</td></tr></tbody></table>
+  <p class="small">We found no independent test that compares delay across these three, so there is no millisecond ranking here. The 12 ms figure is explained <a href="#delay">below</a>.</p>
+</div></section>
+
+<section id="card"><div class="wrap doc">
+  <h2>Way 1: a capture card plugged into the Mac</h2>
+  <ol>
+    <li>On a PlayStation, turn off HDCP while the console is still connected to your TV (steps below).</li>
+    <li>Connect the console's HDMI out to the card's HDMI in. A Switch has to be in its dock; a Switch Lite has no TV output.</li>
+    <li>Plug the card into the Mac and open a viewer app. Allow camera and microphone access when macOS asks.</li>
+    <li>Keep the controller paired to the console and play while watching the Mac.</li>
+  </ol>
+  <h3>Turn off HDCP first</h3>
+  <p>HDCP is copy protection on the HDMI signal. With it on, a capture card usually shows a black screen.</p>
+  <ul>
+    <li><strong>PS5:</strong> Settings &gt; System &gt; HDMI, then turn off Enable HDCP (<a href="https://www.elgato.com/us/en/explorer/products/capture/how-to-livestream-ps5-with-obs-studio/">Elgato's guide</a>; <a href="https://blog.playstation.com/2020/11/09/ps5-the-ultimate-faq/">Sony confirms</a> it can be disabled for capture devices).</li>
+    <li><strong>PS4:</strong> Settings &gt; System, then clear Enable HDCP. Running apps close when you change it (<a href="https://www.playstation.com/en-us/support/hardware/ps4-change-audio-output/">Sony support</a>).</li>
+  </ul>
+  <p>This is for games. Blu-ray and streaming video apps need HDCP, so Netflix and similar will not play through the card with it off.</p>
+  <h3>Apps that show the card on a Mac</h3>
+  <ul>
+    <li><strong>QuickTime Player</strong>, built in: File &gt; New Movie Recording, then pick the card as camera and microphone in the menu by the record button (<a href="https://support.apple.com/guide/quicktime-player/record-a-movie-qtp356b55534/mac">Apple guide</a>). You do not need to press record. Turn up the window's volume slider to hear the game. It is a recorder, not a game viewer, so there are few controls.</li>
+    <li><strong>OBS Studio</strong>, free: add the card as a video capture source. On a Mac, add a separate Audio Input Capture source for sound. It is built for recording and streaming, so it is more than you need just to play.</li>
+    <li><strong><a href="https://www.elgato.com/us/en/s/elgato-studio">Elgato Studio</a></strong>, free: Elgato's own app for its hardware. The current download needs macOS 26 or later. Elgato's <a href="https://www.elgato.com/us/en/p/game-capture-4k-s">4K S card</a>, listed at $159.99, needs an M1 or better and can pass the picture on to a TV.</li>
+    <li><strong><a href="https://plugview.app/ps5-on-mac/">plugview</a></strong>, free and open source (MIT): a viewer made for this, macOS 14 or later, Apple silicon or Intel.</li>
+    <li><strong><a href="https://github.com/bypassmac/bypass">Bypass</a></strong>, free (AGPL-3.0): Apple Silicon only, macOS 26 recommended, not notarised by Apple.</li>
+    <li><strong><a href="https://uncapped.pro/learn/uncapped-mac-getting-started">Uncapped</a></strong>, paid once: Apple Silicon, macOS 13 or later, needs a Google sign-in and licence key.</li>
+  </ul>
+  <h3>Black screen or no sound</h3>
+  <ul>
+    <li>Black screen: check that HDCP is off. A video app can turn it back on; restart the PS5 if the picture does not return.</li>
+    <li>No sound: a headset plugged into the PS5 controller takes the audio away from HDMI. Unplug it.</li>
+    <li>Still silent: check that the app has microphone permission and that the card is selected as the audio input.</li>
+  </ul>
+</div></section>
+
+<section class="alt" id="remote-play"><div class="wrap doc">
+  <h2>Way 2: official Remote Play, with no capture card</h2>
+  <p><strong>PlayStation:</strong> install <a href="https://www.playstation.com/en-us/support/games/playstation-remote-play-on-pc-and-mac/">PS Remote Play</a> on the Mac and sign in with the account you use on the console.
+  Enable Remote Play on the console and leave it on or in rest mode. Connect a DualSense or DualShock 4 to the Mac by USB. Sony asks for at least 5 Mbps and recommends 15 Mbps, up and down.
+  It <a href="https://www.playstation.com/en-us/remote-play/">cannot play</a> VR titles or games that must be streamed with PS Plus Premium.</p>
+  <p><strong>Xbox:</strong> open <a href="https://www.xbox.com/en-US/consoles/remote-play">Xbox remote play</a> at xbox.com/remoteplay in a browser and sign in.
+  On macOS 14.1.2 or later, <a href="https://support.xbox.com/en-US/help/games-apps/cloud-gaming/supported-browsers">Microsoft supports</a> Safari 16 or later, Edge and Chrome.
+  You need a controller and an Xbox Series X|S or One with remote features turned on. Some games and online multiplayer may need Game Pass.</p>
+  <p><strong>Switch:</strong> we found no official Nintendo equivalent. Use a capture card.</p>
+  <p><strong>Third party:</strong> <a href="https://github.com/chiaki-ng/chiaki-ng">chiaki-ng</a> is an open-source PlayStation Remote Play client. Version 1.10.1 needs macOS 15 or later on Apple Silicon.</p>
+  <p>Remote Play is the better choice if you do not want to buy hardware, or want to play away from home. A capture card works with any HDMI device and needs no console account.</p>
+</div></section>
+
+<section id="network"><div class="wrap doc">
+  <h2>Way 3: stream a capture card over the network, Linux to Mac</h2>
+  <p><a href="../">capture-stream</a> is our free tool for this. The card plugs into a Linux machine next to the console. The server forwards the card's MJPEG frames unchanged, and a Mac app decodes them once.</p>
+  <p><strong>Use it</strong> when the console and the Mac are in different rooms and you already have a Linux machine.
+  <strong>Do not use it</strong> if they share a desk (plug the card into the Mac), if you have no Linux machine or your Mac is Intel, if you want to play over the internet, or if you need HDR.</p>
+
+  <h3 id="delay">How much delay</h3>
+  <div class="table-wrap" tabindex="0" role="region" aria-label="Measured delay and bandwidth">
+  <table>
+    <thead><tr><th scope="col">Measurement</th><th scope="col">720p60</th><th scope="col">1080p60</th></tr></thead>
+    <tbody>
+      <tr><td>Video, server reads frame to decoded on Mac</td><td class="num">~12 ms</td><td class="num">9–15 ms</td></tr>
+      <tr><td>Audio, server to speakers</td><td class="num">~35–50 ms</td><td class="num">45–62 ms</td></tr>
+      <tr><td>Bandwidth</td><td class="num">35–55 Mbps</td><td class="num">70–145 Mbps</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p>This is not the delay from button press to screen. It leaves out the card itself (typically 1–3 frames) and your display.
+  It is one setup: a 2017 Intel i5 server, a MacroSilicon MS2109 card and an Apple Silicon MacBook on 5 GHz Wi-Fi.</p>
+
+  <h3>What you need</h3>
+  <ul>
+    <li>A Linux machine with systemd, Python 3.11 or later, ffmpeg, and PipeWire or PulseAudio.</li>
+    <li>A UVC capture card that outputs MJPEG and also shows up as an audio input. The server always opens one.</li>
+    <li>An Apple Silicon Mac on macOS 14 or later. A wired server and good 5 GHz Wi-Fi help.</li>
+  </ul>
+
+  <h3>1. Check the card on Linux</h3>
+  <p>On Debian or Ubuntu, <code>sudo apt install ffmpeg v4l-utils pulseaudio-utils</code> provides these commands.</p>
+  <pre tabindex="0" role="region" aria-label="Commands to check the capture card"><code>v4l2-ctl --list-devices                     # find the card, e.g. /dev/video0
+v4l2-ctl -d /dev/video0 --list-formats-ext  # MJPEG sizes and frame rates
+pactl list short sources                    # the card's audio input</code></pre>
+  <h3>2. Install the server</h3>
+  <pre tabindex="0" role="region" aria-label="Commands to install the server"><code>git clone https://github.com/dylenq/capture-stream
+cd capture-stream/server &amp;&amp; ./install.sh</code></pre>
+  <p>This installs a systemd user service, no root needed. Edit <code>~/.config/capture-stream/config.toml</code> and set <code>video_device</code>, <code>audio_source</code> and the modes your card supports. Then:</p>
+  <pre tabindex="0" role="region" aria-label="Commands to restart the service"><code>systemctl --user restart capture-streamd
+sudo loginctl enable-linger $USER   # optional: keep running when logged out</code></pre>
+  <h3>3. Install the Mac app and connect</h3>
+  <ol>
+    <li>Download the arm64 zip from the <a href="https://github.com/dylenq/capture-stream/releases/latest">latest release</a>, unzip it and move Capture Stream to Applications.</li>
+    <li>The app is not notarised, so macOS blocks it the first time. Open it once, then choose System Settings &gt; Privacy &amp; Security &gt; Open Anyway.</li>
+    <li>Enter the server's name or IP address, pick 720p60, 1080p30 or 1080p60, and press Connect.</li>
+    <li>Allow local network access, and incoming connections if the firewall asks. The server listens on TCP 47100; the Mac receives on UDP 47101 and 47102.</li>
+  </ol>
+  <p>No card yet? Run <code>python3 server/capture-streamd.py --demo</code> from the cloned folder on a computer with Python 3.11 and ffmpeg, then connect the app to it (<code>localhost</code> if that is the Mac).</p>
+
+  <h3>Problems and limits</h3>
+  <ul>
+    <li>"no frames from the capture card": check that the source is on and HDCP is off, then unplug and replug the card.</li>
+    <li>1080p60 below 60 fps: many USB 2.0 cards give about 57 fps. 720p60 is usually the smoothest.</li>
+    <li>Dropped frames on Wi-Fi: move closer to the access point, use 5 GHz or pick a lower mode. Press S for stats.</li>
+    <li>There is no authentication. Keep it on your home network and do not forward its ports.</li>
+    <li>One viewer at a time: a new connection takes over the stream.</li>
+    <li>Sending the Mac's controller to the console works only with a PS4 running GoldHEN and Control4Free (a jailbroken console).</li>
+  </ul>
+  <p>Logs: <code>journalctl --user -u capture-streamd -f</code></p>
+</div></section>
+
+<section class="alt"><div class="wrap doc">
+  <h2>Other ways to send video to a Mac over a network</h2>
+  <ul>
+    <li><strong>OBS on both ends:</strong> the <a href="https://github.com/DistroAV/DistroAV">DistroAV</a> plugin sends and receives NDI video between computers. It needs the NDI runtime. Worth a look if you already use OBS.</li>
+    <li><strong>Sunshine and Moonlight:</strong> the better choice when the game runs on a PC. <a href="https://github.com/SunshineStream/Sunshine">Sunshine</a> streams that computer's screen.</li>
+    <li><strong>USB over the network:</strong> do not count on it for a capture card. VirtualHere's developer <a href="https://www.virtualhere.com/comment/10700">wrote in 2022</a> that webcam-type devices were not supported on macOS Monterey.</li>
+  </ul>
+</div></section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <a href="../">capture-stream home</a> · <a href="https://github.com/dylenq/capture-stream">GitHub</a> · <a href="https://github.com/dylenq/capture-stream/blob/main/LICENSE">MIT licence</a><br>
+    Also by dylenq: <a href="https://dylenq.github.io/macos-parametric-eq/">EQ, an equalizer for Mac</a> · <a href="https://dylenq.github.io/paraband/">Paraband, an equalizer for Android</a> · <a href="https://dylenq.github.io/">More by dylenq</a><br>
+    Not affiliated with Sony, Nintendo, Microsoft or Apple; product names describe compatibility only.<br>
+    Details about other apps were checked on 24 December 2026.
+  </div>
+</footer>
+
+</body>
+</html>

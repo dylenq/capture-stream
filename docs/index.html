@@ -7,7 +7,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>capture-stream — Low-latency HDMI capture card streaming to your Mac</title>
-<meta name="description" content="Stream a PS4, PS5, Nintendo Switch, Xbox or any HDMI source from a USB capture card on Linux to a native Mac app with ~12 ms video delay. MJPEG passthrough, no re-encoding. Free and open source.">
+<meta name="description" content="Stream a PS5, PS4, Switch, Xbox or any HDMI source from a capture card on Linux to a Mac app with ~12 ms video delay. Free and open source.">
 <meta name="keywords" content="capture card streaming, stream PS4 to Mac, stream PS5 to MacBook, HDMI capture card Mac, low latency game streaming, Moonlight alternative capture card, remote play, MJPEG, UVC capture card Linux">
 <link rel="canonical" href="https://dylenq.github.io/capture-stream/">
 <meta name="theme-color" content="#0d1117">
@@ -94,10 +94,13 @@
   details p { margin: 10px 0 0; color: var(--muted); }
   footer { padding: 32px 0 48px; color: var(--muted); font-size: 14px; text-align: center; border-top: 1px solid var(--border); }
   .table-wrap { overflow-x: auto; }
+  pre:focus-visible, .table-wrap:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  @media (prefers-color-scheme: dark) { .btn.primary { background: #1f6feb; border-color: #1f6feb; } }
 </style>
 </head>
 <body>
 
+<main>
 <header class="hero wrap">
   <h1>Play your console from another room, with almost no delay</h1>
   <p class="lead">capture-stream sends the picture and sound from a USB HDMI capture card on a Linux box to a native Mac app,
@@ -107,6 +110,7 @@
     <a class="btn" href="https://github.com/dylenq/capture-stream">View on GitHub</a>
   </div>
   <p class="small">Free and open source (MIT) · macOS 14+ on Apple Silicon · Linux server</p>
+  <p>Guide: <a href="play-console-on-mac/">play a PS5, PS4, Switch or Xbox on a Mac screen</a>, with or without capture-stream.</p>
   <figure class="shot">
     <img src="images/app-streaming.png" width="1400" height="836"
          alt="The Capture Stream Mac app streaming a 1080p60 test pattern with its stats overlay showing 60 fps and no dropped frames">
@@ -149,9 +153,9 @@
   <div class="wrap">
     <h2>How fast is it?</h2>
     <p>Measured on a 2017 Intel i5 server with a MacroSilicon MS2109 USB capture card, streaming to an Apple Silicon MacBook over 5 GHz Wi-Fi.</p>
-    <div class="table-wrap">
+    <div class="table-wrap" tabindex="0" role="region" aria-label="Measured delay and bandwidth">
     <table>
-      <thead><tr><th></th><th>720p60</th><th>1080p60</th></tr></thead>
+      <thead><tr><th>Measurement</th><th>720p60</th><th>1080p60</th></tr></thead>
       <tbody>
         <tr><td>Video delay (server → decoded on the Mac)</td><td class="num">~12 ms</td><td class="num">9–15 ms</td></tr>
         <tr><td>Audio delay (server → speakers)</td><td class="num">~35–50 ms</td><td class="num">45–62 ms</td></tr>
@@ -169,7 +173,7 @@
     <h2>Get started</h2>
     <ol>
       <li><strong>Server:</strong> on the Linux machine with the capture card (needs Python 3.11+ and ffmpeg):
-        <pre><code>git clone https://github.com/dylenq/capture-stream
+        <pre tabindex="0" role="region" aria-label="Server install commands"><code>git clone https://github.com/dylenq/capture-stream
 cd capture-stream/server &amp;&amp; ./install.sh</code></pre>
         Then set your card's device and audio input in <code>~/.config/capture-stream/config.toml</code>.</li>
       <li><strong>Mac:</strong> <a href="https://github.com/dylenq/capture-stream/releases/latest">download the app</a>, move it to Applications,
@@ -189,7 +193,7 @@ cd capture-stream/server &amp;&amp; ./install.sh</code></pre>
     <h2>FAQ</h2>
     <details><summary>Can I stream my PS4 or PS5 to a MacBook with a capture card?</summary>
       <p>Yes. Connect the console's HDMI to a USB capture card on a Linux machine, run capture-streamd and connect with the Mac app.
-        Turn HDCP off on the console first (PS4: Settings → System → Enable HDCP), or the card captures nothing.</p></details>
+        Turn HDCP off on the console first (PS5: Settings → System → HDMI → Enable HDCP; PS4: Settings → System → Enable HDCP), or the card shows a black picture.</p></details>
     <details><summary>Is this a Moonlight or Sunshine alternative?</summary>
       <p>For capture cards, yes: it sends the card's frames straight to the Mac instead of showing and re-encoding them.
         For games running on a PC, use Sunshine and Moonlight.</p></details>
@@ -202,6 +206,7 @@ cd capture-stream/server &amp;&amp; ./install.sh</code></pre>
       <p>It's designed for a home network: it needs 35–145 Mbps and has no authentication, so don't expose it to the internet.</p></details>
   </div>
 </section>
+</main>
 
 <footer>
   <div class="wrap">

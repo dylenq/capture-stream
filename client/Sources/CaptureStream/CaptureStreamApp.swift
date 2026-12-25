@@ -26,7 +26,7 @@ struct CaptureStreamApp: App {
             CommandMenu("Stream") {
                 Button("Disconnect") { client.disconnect() }
                     .keyboardShortcut("d")
-                    .disabled(client.state != .streaming)
+                    .disabled(!client.state.showsStream)
                 Button(client.showStats ? "Hide Stats" : "Show Stats") { client.showStats.toggle() }
                     .keyboardShortcut("s", modifiers: [])
                 Button("Toggle Full Screen") { toggleFullScreen() }

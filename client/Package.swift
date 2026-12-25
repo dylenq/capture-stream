@@ -8,6 +8,12 @@ let package = Package(
         .executableTarget(
             name: "CaptureStream",
             path: "Sources/CaptureStream"
-        )
+        ),
+        .testTarget(
+            name: "CaptureStreamTests",
+            dependencies: ["CaptureStream"],
+            path: "Tests/CaptureStreamTests",
+            resources: [.copy("Fixtures")]
+        ),
     ]
 )

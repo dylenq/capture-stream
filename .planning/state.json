@@ -1,0 +1,33 @@
+{
+  "contract": "1.0.0",
+  "flavor": "core",
+  "milestone": null,
+  "phases": [
+    {
+      "number": "1",
+      "name": "Test and CI foundations",
+      "status": "complete"
+    },
+    {
+      "number": "2",
+      "name": "Server reliability",
+      "status": "complete"
+    },
+    {
+      "number": "3",
+      "name": "Client reliability",
+      "status": "complete"
+    },
+    {
+      "number": "4",
+      "name": "Wi-Fi stream quality",
+      "status": "pending"
+    }
+  ],
+  "next": {
+    "command": "/gsd:progress --next",
+    "label": "Advance to the next step",
+    "reason": "Phase 4 of 4 · 75% · executing"
+  },
+  "updated_at": "2026-11-29T15:10:35.902Z"
+}

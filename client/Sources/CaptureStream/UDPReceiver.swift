@@ -2,12 +2,13 @@ import Darwin
 import Foundation
 
 /// Receives datagrams on a fixed local UDP port and hands each one to `onPacket`
-/// on a high-priority queue. Plain BSD sockets keep per-packet overhead low at ~40 Mbps.
+/// on a high-priority queue (the caller's, or a private one). Plain BSD sockets keep
+/// per-packet overhead low at ~40 Mbps.
 final class UDPReceiver {
     private let source: DispatchSourceRead
 
     init(port: UInt16, receiveBufferBytes: Int32, label: String,
-         onPacket: @escaping (UnsafeRawBufferPointer) -> Void) throws {
+         queue: DispatchQueue? = nil, onPacket: @escaping (UnsafeRawBufferPointer) -> Void) throws {
         let fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
         guard fd >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
         var yes: Int32 = 1
@@ -32,7 +33,7 @@ final class UDPReceiver {
         }
         _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
 
-        let queue = DispatchQueue(label: label, qos: .userInteractive)
+        let queue = queue ?? DispatchQueue(label: label, qos: .userInteractive)
         source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
         let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: 65536, alignment: 8)
         source.setEventHandler {
